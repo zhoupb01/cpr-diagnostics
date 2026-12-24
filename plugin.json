@@ -1,0 +1,74 @@
+{
+  "manifestVersion": 2,
+  "name": "diagnostics",
+  "displayName": "体检台",
+  "publisher": "zhoupb",
+  "version": "0.1.0",
+  "description": "账号健康监测与发题测试、代理连通性与多源 IP 纯净度批量体检",
+  "license": "MIT",
+  "author": "zhoupb",
+  "engines": {
+    "codex-proxy-rs": ">=3.65.0, <4.0.0"
+  },
+  "main": "bin/plugin",
+  "runtime": "trustedProcess",
+  "contributes": {
+    "middleware": {
+      "version": 6,
+      "stages": ["request", "attempt"],
+      "omitBodyAt": ["request", "attempt"],
+      "inputFormats": ["openai", "chat_completions"],
+      "outputFormats": ["openai", "chat_completions"]
+    },
+    "observer": { "version": 2 },
+    "management": {
+      "version": 2
+    }
+  },
+  "state": [
+    {
+      "namespace": "marker_health",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["missStreak", "lastPresentMs", "lastMissingMs", "missingSinceMs", "lastModel", "lastCheckedMs"],
+          "properties": {
+            "missStreak": { "type": "integer" },
+            "lastPresentMs": { "type": ["integer", "null"] },
+            "lastMissingMs": { "type": ["integer", "null"] },
+            "missingSinceMs": { "type": ["integer", "null"] },
+            "lastModel": { "type": "string" },
+            "lastCheckedMs": { "type": "integer" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "maximumRecords": 1,
+      "maximumBytes": 262144,
+      "maximumValueBytes": 262144
+    },
+    {
+      "namespace": "last_used",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "additionalProperties": { "type": "integer" }
+      },
+      "maximumRecords": 1,
+      "maximumBytes": 262144,
+      "maximumValueBytes": 262144
+    }
+  ],
+  "configurationSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "resources": {
+    "web/index.html": "text/html",
+    "web/app.js": "text/javascript",
+    "web/app.css": "text/css"
+  }
+}
