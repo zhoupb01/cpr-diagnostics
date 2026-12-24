@@ -67,7 +67,11 @@ function clock(ms: number | null | undefined) {
 <template>
   <article
     class="flex min-w-0 flex-col gap-3 rounded-z border bg-z-bg-container p-4 text-z-sm"
-    :class="selected ? 'border-z-primary ring-1 ring-z-primary' : 'border-z-border-secondary'"
+    :class="{
+      'border-z-primary ring-1 ring-z-primary': selected,
+      'border-z-border': !selected && card.enabled,
+      'border-z-border-secondary opacity-75': !selected && !card.enabled,
+    }"
   >
     <div class="flex items-start justify-between gap-2">
       <ZCheckbox v-if="card.enabled" v-model="selected" :disabled="!selectable" class="min-w-0">

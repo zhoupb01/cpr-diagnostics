@@ -3,7 +3,7 @@
   "name": "diagnostics",
   "displayName": "体检台",
   "publisher": "zhoupb",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "账号健康监测与发题测试、代理连通性与多源 IP 纯净度批量体检",
   "license": "MIT",
   "author": "zhoupb",

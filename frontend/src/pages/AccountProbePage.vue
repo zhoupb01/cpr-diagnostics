@@ -28,7 +28,6 @@ watch(probe.running, (running) => {
       :selectable="!probe.running.value"
       :health-error="accounts.healthError.value"
       :cache-error="accounts.cacheError.value"
-      @refresh="accounts.refresh"
     />
     <ZCard as="aside" padding="compact" class="min-w-0 flex-[1_1_21rem]" aria-label="测试台">
       <div class="grid gap-4">

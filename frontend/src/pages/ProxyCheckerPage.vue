@@ -1,33 +1,36 @@
 <script setup lang="ts">
-import ProxyInputPanel from '@/components/proxy/ProxyInputPanel.vue'
-import ProxyResultTable from '@/components/proxy/ProxyResultTable.vue'
+import { ZCard } from '@codex-proxy/ui'
+import ProxyBoard from '@/components/proxy/ProxyBoard.vue'
+import ProxyForm from '@/components/proxy/ProxyForm.vue'
 import { useProxyChecker } from '@/composables/useProxyChecker'
 
 const checker = useProxyChecker()
 </script>
 
 <template>
-  <ProxyInputPanel
-    v-model="checker.rawInput.value"
-    v-model:scheme="checker.scheme.value"
-    :valid-count="checker.parsed.value.items.length"
-    :invalid-count="checker.parsed.value.invalidCount"
-    :running="checker.running.value"
-    :done-count="checker.stats.value.done"
-    :total-count="checker.stats.value.total"
-    @start="checker.startCheck"
-    @stop="checker.stopCheck"
-    @clear="checker.clearAll"
-  />
-
-  <ProxyResultTable
-    v-if="checker.rows.value.length > 0"
-    v-model:filter="checker.filter.value"
-    :rows="checker.filteredRows.value"
-    :stats="checker.stats.value"
-    :running="checker.running.value"
-    @recheck="checker.recheckRow"
-    @copy-single="checker.copySingleRow"
-    @copy-batch="checker.copyRows"
-  />
+  <div class="flex flex-wrap items-start gap-5">
+    <ProxyBoard
+      v-model:filter="checker.filter.value"
+      class="flex-[999_1_34rem]"
+      :rows="checker.filteredRows.value"
+      :stats="checker.stats.value"
+      :running="checker.running.value"
+      @recheck="checker.recheckRow"
+      @copy-single="checker.copySingleRow"
+    />
+    <ZCard as="aside" padding="compact" class="min-w-0 flex-[1_1_21rem]" aria-label="代理列表">
+      <ProxyForm
+        v-model="checker.rawInput.value"
+        v-model:scheme="checker.scheme.value"
+        :valid-count="checker.parsed.value.items.length"
+        :invalid-count="checker.parsed.value.invalidCount"
+        :running="checker.running.value"
+        :stats="checker.stats.value"
+        @start="checker.startCheck"
+        @stop="checker.stopCheck"
+        @clear="checker.clearAll"
+        @copy-batch="checker.copyRows"
+      />
+    </ZCard>
+  </div>
 </template>

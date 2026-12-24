@@ -14,10 +14,6 @@ const props = defineProps<{
   cacheError: string
 }>()
 
-const emit = defineEmits<{
-  refresh: []
-}>()
-
 const period = defineModel<string>('period', { required: true })
 const accountIds = defineModel<string[]>('accountIds', { required: true })
 
@@ -27,19 +23,16 @@ const sections = computed(() => [
   {
     key: 'attention',
     title: `先看这 ${props.groups.attention.length} 个`,
-    note: '标记不对、命中率低，或者还没数据',
     cards: props.groups.attention,
   },
   {
     key: 'fine',
     title: `没问题的 ${props.groups.fine.length} 个`,
-    note: '',
     cards: props.groups.fine,
   },
   {
     key: 'disabled',
     title: '已停用',
-    note: '',
     cards: showDisabled.value
       ? props.groups.disabled
       : [],
@@ -68,17 +61,13 @@ function select(id: string, selected: boolean) {
 
 <template>
   <div class="flex min-w-0 flex-col gap-5">
-    <header class="flex flex-wrap items-center justify-between gap-3">
-      <p class="m-0 text-z-sm text-z-text-secondary">
-        标记没了，说明 OpenAI 已经区别对待这个号，之后可能报「过载」
-      </p>
-      <div class="flex items-center gap-2">
-        <ZSegmented v-model="period" :options="CACHE_PERIODS" aria-label="缓存命中率看多久" />
-        <ZButton :disabled="loading" @click="emit('refresh')">
-          刷新
-        </ZButton>
-      </div>
-    </header>
+    <ZSegmented
+      v-if="sections.length === 0"
+      v-model="period"
+      class="self-end"
+      :options="CACHE_PERIODS"
+      aria-label="缓存命中率看多久"
+    />
 
     <p
       v-for="error in errors"
@@ -93,10 +82,13 @@ function select(id: string, selected: boolean) {
       还没收到标记。如果一直这样，检查插件设置里的「请求开始」「每次尝试」「上游 WebSocket 事件」「请求完成与用量」有没有都打开。
     </p>
 
-    <section v-for="section in sections" :key="section.key" class="grid gap-2.5">
-      <h2 class="m-0 text-z-lg font-emphasis text-z-text-heading">
-        {{ section.title }}<span v-if="section.note" class="ml-2.5 text-z-sm font-normal text-z-text-secondary">{{ section.note }}</span>
-      </h2>
+    <section v-for="(section, index) in sections" :key="section.key" class="grid gap-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="m-0 text-z-lg font-emphasis text-z-text-heading">
+          {{ section.title }}
+        </h2>
+        <ZSegmented v-if="index === 0" v-model="period" :options="CACHE_PERIODS" aria-label="缓存命中率看多久" />
+      </div>
       <div class="grid grid-cols-[repeat(auto-fill,minmax(15.5rem,1fr))] gap-3">
         <AccountCard
           v-for="card in section.cards"
