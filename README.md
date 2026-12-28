@@ -4,7 +4,7 @@ Codex Proxy RS 插件 `zhoupb.diagnostics`。打开插件后，在 CPR 顶部切
 
 ## 安装
 
-1. 使用 CPR `>=3.65.0, <4.0.0`。在「插件管理」→「安装」→「GitHub」填写 `zhoupb01/cpr-diagnostics`，也可上传对应平台的 `.tar.gz`。确认信任后安装并启用。
+1. 使用 CPR `>=3.70.0, <4.0.0`。在「插件管理」→「安装」→「GitHub」填写 `zhoupb01/cpr-diagnostics`，也可上传对应平台的 `.tar.gz`。确认信任后安装并启用。
 2. 打开插件的「高级设置」，保持「请求开始」「每次尝试」「上游 WebSocket 事件」「请求完成与用量」开启。
 3. **把「请求开始」和「每次尝试」两个中间件的「插件失败时」都改成「交给后续处理」并保存。** 宿主默认拒绝请求。改后，插件出错时新请求仍能继续，已发往上游的请求不受此设置保护。
 
@@ -22,7 +22,7 @@ Cloudflare 用于测试连通性、延迟和出口 IP。插件向 IPinfo、ip-ap
 
 ## 开发和打包
 
-需要 Docker、Node.js 24 和 Corepack。项目使用 pnpm 12.6.0，Rust 1.99.1 在容器中运行。SDK 和打包工具固定为 CPR v3.65.0。
+需要 Docker、Node.js 24 和 Corepack。项目使用 pnpm 12.6.0，Rust 1.99.1 在容器中运行。SDK 和打包工具固定为 CPR v3.70.0。
 
 在仓库根目录运行以下命令。预览使用模拟数据，默认打开「账号测试」。可在横幅切换页面，或在预览地址后加 `?page=proxy-checker`。
 
@@ -37,7 +37,7 @@ Cloudflare 用于测试连通性、延迟和出口 IP。插件向 IPinfo、ip-ap
 scripts/cargo test --locked
 scripts/cargo clippy --all-targets
 scripts/package x86_64-unknown-linux-gnu
-(cd dist && shasum -a 256 -c zhoupb.diagnostics-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256)
+(cd dist && shasum -a 256 -c zhoupb.diagnostics-0.1.2-x86_64-unknown-linux-gnu.tar.gz.sha256)
 ```
 
 ARM64 服务器使用 `scripts/package aarch64-unknown-linux-gnu`。产物在 `dist/`。

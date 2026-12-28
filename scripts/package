@@ -10,7 +10,7 @@ esac
 # corepack 按当前目录的 packageManager 选 pnpm 版本
 (cd frontend && corepack pnpm install --frozen-lockfile && corepack pnpm build)
 # 打包工具与 SDK 取同一宿主版本
-tag=v3.65.0
+tag=v3.70.0
 tools=".tools/$tag"
 [ -x "$tools/bin/cpr-plugin" ] || scripts/container cargo install --locked \
   --git https://github.com/zyycn/codex-proxy-rs.git --tag "$tag" codex-proxy-plugin-cli --root "/work/$tools"

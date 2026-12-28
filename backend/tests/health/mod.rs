@@ -9,7 +9,7 @@ async fn begin(peer: &mut Peer, stage: Stage, head: Value) -> u64 {
     let mut params = json!({
         "body_omitted":true,"settings_sources":null,"request_id":"request","client_key_id":"k",
         "account_group_ids":[],"operation":"generate","protocol":"openai",
-        "endpoint":"/v1/responses","transport":"http_sse"
+        "endpoint":"/v1/responses","transport":"http_sse","account_relation":"unknown"
     });
     params
         .as_object_mut()
@@ -77,7 +77,7 @@ async fn begin_request(peer: &mut Peer) -> u64 {
 }
 
 fn marked() -> Value {
-    json!([{"name":"X-Codex-Safety-Buffering-Enabled","value":[48]}])
+    json!([{"name":"X-Codex-Safety-Buffering-Enabled","value":"MA=="}])
 }
 
 #[tokio::test]
@@ -127,7 +127,7 @@ async fn http_joins_request_headers_with_the_attempt_account_and_passes_the_resp
     );
     let next = begin_request(&mut peer).await;
     attempt(&mut peer, 1, SOL, "http_sse").await;
-    let headers = json!([{"name":"x-codex-safety-buffering-faster-model","value":[49]}]);
+    let headers = json!([{"name":"x-codex-safety-buffering-faster-model","value":"MQ=="}]);
     pass_through(&mut peer, next, Value::Null, 200, headers).await;
     peer.api("GET", "api/health", None).await;
     peer.save_state(json!(1), 2).await;
@@ -316,6 +316,7 @@ async fn next_fault_is_returned_with_all_details() {
         send_state: SendState::Sent,
         http_status: Some(503),
         details: Some(json!({"code":"server_is_overloaded"})),
+        response: None,
     };
     peer.send(Frame::control(Message::Error {
         id,

@@ -3,18 +3,18 @@
   "name": "diagnostics",
   "displayName": "体检台",
   "publisher": "zhoupb",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "账号健康监测与发题测试、代理连通性与多源 IP 纯净度批量体检",
   "license": "MIT",
   "author": "zhoupb",
   "engines": {
-    "codex-proxy-rs": ">=3.65.0, <4.0.0"
+    "codex-proxy-rs": ">=3.70.0, <4.0.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",
   "contributes": {
     "middleware": {
-      "version": 6,
+      "version": 7,
       "stages": ["request", "attempt"],
       "omitBodyAt": ["request", "attempt"],
       "inputFormats": ["openai", "chat_completions"],

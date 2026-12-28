@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "cpr-diagnostics"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gateway-plugin-sdk",
  "reqwest",
@@ -154,14 +154,16 @@ dependencies = [
 [[package]]
 name = "gateway-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/zyycn/codex-proxy-rs.git?tag=v3.65.0#11fe2359ebc75bc03c1ff7227e5ef9c3146d6a29"
+source = "git+https://github.com/zyycn/codex-proxy-rs.git?tag=v3.70.0#e110812fe1b6726459ce709ec11e7cb4f59c9643"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "semver",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
