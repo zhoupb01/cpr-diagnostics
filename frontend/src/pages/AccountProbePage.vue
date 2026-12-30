@@ -8,7 +8,7 @@ import { useAccounts } from '@/composables/useAccounts'
 import { useProbe } from '@/composables/useProbe'
 
 const probe = useProbe()
-const accounts = useAccounts(probe.accounts)
+const accounts = useAccounts(probe.accounts, probe.groups)
 const finished = computed(() => probe.rows.value.filter(row => row.reply).length)
 
 watch(probe.running, (running) => {
@@ -21,9 +21,13 @@ watch(probe.running, (running) => {
   <div class="flex flex-wrap items-start gap-5">
     <AccountBoard
       v-model:period="accounts.period.value"
+      v-model:group-filter="accounts.groupFilter.value"
       v-model:account-ids="probe.accountIds.value"
       class="flex-[999_1_34rem]"
-      :groups="accounts.groups.value"
+      :sections="accounts.sections.value"
+      :disabled-cards="accounts.disabledCards.value"
+      :group-options="accounts.groupOptions.value"
+      :no-marker-data="accounts.noMarkerData.value"
       :loading="accounts.loading.value"
       :selectable="!probe.running.value"
       :health-error="accounts.healthError.value"
@@ -40,7 +44,9 @@ watch(probe.running, (running) => {
           v-model:repeat="probe.repeat.value"
           v-model:concurrency="probe.concurrency.value"
           :keys="probe.keys.value"
-          :accounts="probe.accounts.value"
+          :groups="probe.groups.value"
+          :usable-ids="accounts.filteredUsableIds.value"
+          :uncovered-count="probe.uncoveredCount.value"
           :models="probe.models.value"
           :loading="probe.loading.value"
           :models-loading="probe.modelsLoading.value"

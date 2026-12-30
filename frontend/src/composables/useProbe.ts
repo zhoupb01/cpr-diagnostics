@@ -1,4 +1,4 @@
-import type { Account, ClientKey, ProbeReply } from '@/api/accountTypes'
+import type { Account, AccountGroup, ClientKey, ProbeReply } from '@/api/accountTypes'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { getOptions, listModels, runProbe } from '@/api/account'
 import { DEFAULT_CONCURRENCY, DEFAULT_PROMPT, DEFAULT_REASONING_EFFORT, PREFERRED_KEY_PATTERN } from '@/constants'
@@ -59,9 +59,22 @@ function errorText(error: unknown) {
     : String(error)
 }
 
+function keyCoversAccount(key: ClientKey, account: Account, enabledGroupIds: Set<string>) {
+  if (!key.enabled)
+    return false
+  if (key.groupIds.length === 0)
+    return true
+  return account.groupIds.some(groupId => key.groupIds.includes(groupId) && enabledGroupIds.has(groupId))
+}
+
+function keyCoversAccounts(key: ClientKey, selectedAccounts: Account[], enabledGroupIds: Set<string>) {
+  return selectedAccounts.every(account => keyCoversAccount(key, account, enabledGroupIds))
+}
+
 export function useProbe() {
   const keys = shallowRef<ClientKey[]>([])
   const accounts = shallowRef<Account[]>([])
+  const groups = shallowRef<AccountGroup[]>([])
   const models = shallowRef<string[]>([])
   const loading = ref(true)
   const modelsLoading = ref(false)
@@ -79,21 +92,57 @@ export function useProbe() {
   const running = ref(false)
   const stopping = ref(false)
 
+  const enabledGroupIds = computed(() => new Set(
+    groups.value.filter(group => group.enabled).map(group => group.id),
+  ))
+
+  const uncoveredCount = computed(() => {
+    if (accountIds.value.length === 0 || !clientKeyId.value)
+      return 0
+    const currentKey = keys.value.find(key => key.id === clientKeyId.value)
+    if (!currentKey)
+      return 0
+    const accountMap = new Map(accounts.value.map(account => [account.id, account]))
+    return accountIds.value.filter((id) => {
+      const account = accountMap.get(id)
+      return account !== undefined && !keyCoversAccount(currentKey, account, enabledGroupIds.value)
+    }).length
+  })
+
   const canRun = computed(() => Boolean(
     clientKeyId.value && model.value && accountIds.value.length && prompt.value.trim(),
   ))
+
+  function syncKeyToSelection(selectedIds: string[]) {
+    if (selectedIds.length === 0)
+      return
+    const accountMap = new Map(accounts.value.map(account => [account.id, account]))
+    const selectedAccounts = selectedIds
+      .map(id => accountMap.get(id))
+      .filter((account): account is Account => account !== undefined)
+    if (selectedAccounts.length === 0)
+      return
+    const currentKey = keys.value.find(key => key.id === clientKeyId.value)
+    if (currentKey && keyCoversAccounts(currentKey, selectedAccounts, enabledGroupIds.value))
+      return
+    const candidate = keys.value.find(key => keyCoversAccounts(key, selectedAccounts, enabledGroupIds.value))
+    if (candidate)
+      clientKeyId.value = candidate.id
+  }
 
   async function loadOptions() {
     loading.value = true
     loadError.value = ''
     try {
       const options = await getOptions()
-      keys.value = options.keys.sort((a, b) =>
+      keys.value = [...options.keys].sort((a, b) =>
         Number(PREFERRED_KEY_PATTERN.test(b.name)) - Number(PREFERRED_KEY_PATTERN.test(a.name)),
       )
       accounts.value = options.accounts
+      groups.value = options.groups
       if (!keys.value.some(key => key.id === clientKeyId.value && key.enabled))
         clientKeyId.value = keys.value.find(key => key.enabled)?.id ?? ''
+      syncKeyToSelection(accountIds.value)
     }
     catch (error) {
       loadError.value = errorText(error)
@@ -102,6 +151,8 @@ export function useProbe() {
       loading.value = false
     }
   }
+
+  watch(accountIds, syncKeyToSelection)
 
   watch(clientKeyId, async (id) => {
     models.value = []
@@ -132,13 +183,14 @@ export function useProbe() {
     if (!canRun.value || running.value)
       return
     const names = new Map(accounts.value.map(account => [account.id, account.name]))
+    const uniqueAccountIds = Array.from(new Set(accountIds.value))
     const input = {
       clientKeyId: clientKeyId.value,
       model: model.value,
       reasoningEffort: reasoningEffort.value,
       prompt: prompt.value,
     }
-    rows.value = accountIds.value.flatMap(accountId => Array.from({ length: repeat.value }, (_, index) => ({
+    rows.value = uniqueAccountIds.flatMap(accountId => Array.from({ length: repeat.value }, (_, index) => ({
       id: `${accountId}#${index + 1}`,
       accountId,
       accountName: names.get(accountId) ?? accountId,
@@ -188,6 +240,7 @@ export function useProbe() {
   return {
     keys,
     accounts,
+    groups,
     models,
     loading,
     modelsLoading,
@@ -202,6 +255,7 @@ export function useProbe() {
     rows,
     running,
     stopping,
+    uncoveredCount,
     canRun,
     loadOptions,
     run,

@@ -2,6 +2,7 @@ export interface ClientKey {
   id: string
   name: string
   enabled: boolean
+  groupIds: string[]
 }
 
 export interface Account {
@@ -10,11 +11,20 @@ export interface Account {
   email: string | null
   provider: string
   enabled: boolean
+  groupIds: string[]
+}
+
+export interface AccountGroup {
+  id: string
+  name: string
+  color: string
+  enabled: boolean
 }
 
 export interface ProbeOptions {
   keys: ClientKey[]
   accounts: Account[]
+  groups: AccountGroup[]
 }
 
 export interface ProbeInput {

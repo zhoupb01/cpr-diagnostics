@@ -49,13 +49,45 @@ async fn catalog_failures_return_the_host_message() {
     }
 }
 
+async fn answer_http_json(peer: &mut Peer, uri: &str, status: u16, handle: &str, body: Value) {
+    let (id, params, payload) = peer.callback("host.http.dispatch").await;
+    assert_eq!(params["method"], "GET");
+    assert_eq!(params["uri"], uri);
+    assert!(payload.is_empty());
+    peer.answer(
+        id,
+        json!({
+            "status": status,
+            "version": "HTTP/1.1",
+            "headers": [],
+            "body": {"kind": "handle", "handle": handle},
+            "response": null,
+            "session": false,
+        }),
+        vec![],
+    )
+    .await;
+    let (read_id, read_params, _) = peer.callback("host.http.body_read").await;
+    assert_eq!(read_params["handle"], handle);
+    peer.answer(
+        read_id,
+        json!({"eof": false, "trailers": null}),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .await;
+    let (eof_id, eof_params, _) = peer.callback("host.http.body_read").await;
+    assert_eq!(eof_params["handle"], handle);
+    peer.answer(eof_id, json!({"eof": true, "trailers": null}), vec![])
+        .await;
+}
+
 #[tokio::test]
 async fn options_follow_both_cursors_and_return_only_page_fields_in_host_order() {
     let mut peer = Peer::start().await;
     peer.api("GET", "api/options", None).await;
-    for (cursor, next, key, enabled) in [
-        (None, Some("keys2"), "k2", false),
-        (Some("keys2"), None, "k1", true),
+    for (cursor, next, key, enabled, group_ids) in [
+        (None, Some("keys2"), "k2", false, vec!["g1"]),
+        (Some("keys2"), None, "k1", true, vec![]),
     ] {
         let (id, params, _) = peer.callback("host.keys.list").await;
         assert_eq!(params["cursor"], json!(cursor));
@@ -65,10 +97,28 @@ async fn options_follow_both_cursors_and_return_only_page_fields_in_host_order()
             vec![],
         )
         .await;
+        let (facts_id, facts_params, facts_payload) = peer.callback("host.data.keys.get").await;
+        assert_eq!(facts_params, json!({}));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&facts_payload).unwrap(),
+            json!({"client_key_id": key})
+        );
+        peer.answer(
+            facts_id,
+            json!({}),
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "client_key_id": key,
+                "enabled": enabled,
+                "group_ids": group_ids,
+            }))
+            .unwrap(),
+        )
+        .await;
     }
-    for (cursor, next, account, mail) in [
-        (None, Some("accounts2"), "a2", None),
-        (Some("accounts2"), None, "a1", Some("demo@example.org")),
+    for (cursor, next, account, mail, group_ids) in [
+        (None, Some("accounts2"), "a2", None, vec!["g1", "g2"]),
+        (Some("accounts2"), None, "a1", Some("demo@example.org"), vec![]),
     ] {
         let (id, _, payload) = peer.callback("host.data.accounts.list").await;
         let params: Value = serde_json::from_slice(&payload).unwrap();
@@ -79,27 +129,154 @@ async fn options_follow_both_cursors_and_return_only_page_fields_in_host_order()
         let page = json!({
             "schema_version": 1,
             "accounts": [{"account_id": account, "provider_id": "openai", "name": "账号", "email": mail,
-                "group_ids": ["g"], "enabled": false, "updated_at_ms": 0}],
+                "group_ids": group_ids, "enabled": false, "updated_at_ms": 0}],
             "next_cursor": next,
         });
         peer.answer(id, json!({}), serde_json::to_vec(&page).unwrap())
             .await;
     }
+    answer_http_json(
+        &mut peer,
+        "/api/admin/account-groups/options?page=1&pageSize=200",
+        200,
+        "g-page-1",
+        json!({
+            "code": 200,
+            "message": "OK",
+            "data": {
+                "items": [{"id": "g1", "name": "主力池", "color": "#2563EBFF", "enabled": true}],
+                "page": {"page": 1, "pageSize": 200, "total": 2, "totalPages": 2},
+                "configRevision": 1,
+            }
+        }),
+    )
+    .await;
+    answer_http_json(
+        &mut peer,
+        "/api/admin/account-groups/options?page=2&pageSize=200",
+        200,
+        "g-page-2",
+        json!({
+            "code": 200,
+            "message": "OK",
+            "data": {
+                "items": [{"id": "g2", "name": "备用池", "color": "#D97706FF", "enabled": false}],
+                "page": {"page": 2, "pageSize": 200, "total": 2, "totalPages": 2},
+                "configRevision": 1,
+            }
+        }),
+    )
+    .await;
     assert_eq!(
         peer.api_result().await,
         (
             200,
             json!({
                 "keys": [
-                    {"id":"k2","name":"Key","enabled":false},
-                    {"id":"k1","name":"Key","enabled":true}
+                    {"id":"k2","name":"Key","enabled":false,"groupIds":["g1"]},
+                    {"id":"k1","name":"Key","enabled":true,"groupIds":[]}
                 ],
                 "accounts": [
-                    {"id":"a2","provider":"openai","name":"账号","email":null,"enabled":false},
-                    {"id":"a1","provider":"openai","name":"账号","email":"demo@example.org","enabled":false}
+                    {"id":"a2","provider":"openai","name":"账号","email":null,"enabled":false,"groupIds":["g1","g2"]},
+                    {"id":"a1","provider":"openai","name":"账号","email":"demo@example.org","enabled":false,"groupIds":[]}
+                ],
+                "groups": [
+                    {"id":"g1","name":"主力池","color":"#2563EBFF","enabled":true},
+                    {"id":"g2","name":"备用池","color":"#D97706FF","enabled":false}
                 ]
             })
         )
+    );
+}
+
+#[tokio::test]
+async fn options_skip_deleted_keys_and_surface_group_http_errors() {
+    let mut peer = Peer::start().await;
+    peer.api("GET", "api/options", None).await;
+    let (keys_id, _, _) = peer.callback("host.keys.list").await;
+    peer.answer(
+        keys_id,
+        json!({"keys":[
+            {"id":"gone","name":"已删 Key","enabled":true},
+            {"id":"live","name":"正常 Key","enabled":true}
+        ],"next_cursor":null}),
+        vec![],
+    )
+    .await;
+    let (gone_id, _, _) = peer.callback("host.data.keys.get").await;
+    peer.reject(gone_id, "missing key").await;
+    let (live_id, _, _) = peer.callback("host.data.keys.get").await;
+    peer.answer(
+        live_id,
+        json!({}),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "client_key_id": "live",
+            "enabled": true,
+            "group_ids": [],
+        }))
+        .unwrap(),
+    )
+    .await;
+    let (accounts_id, _, _) = peer.callback("host.data.accounts.list").await;
+    peer.answer(
+        accounts_id,
+        json!({}),
+        serde_json::to_vec(&json!({"schema_version": 1, "accounts": [], "next_cursor": null}))
+            .unwrap(),
+    )
+    .await;
+    answer_http_json(
+        &mut peer,
+        "/api/admin/account-groups/options?page=1&pageSize=200",
+        200,
+        "empty-groups",
+        json!({
+            "code": 200,
+            "message": "OK",
+            "data": {
+                "items": [],
+                "page": {"page": 1, "pageSize": 200, "total": 0, "totalPages": 0},
+                "configRevision": 1,
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        peer.api_result().await,
+        (
+            200,
+            json!({
+                "keys": [{"id":"live","name":"正常 Key","enabled":true,"groupIds":[]}],
+                "accounts": [],
+                "groups": []
+            })
+        )
+    );
+
+    peer.api("GET", "api/options", None).await;
+    let (keys_id, _, _) = peer.callback("host.keys.list").await;
+    peer.answer(keys_id, json!({"keys":[],"next_cursor":null}), vec![])
+        .await;
+    let (accounts_id, _, _) = peer.callback("host.data.accounts.list").await;
+    peer.answer(
+        accounts_id,
+        json!({}),
+        serde_json::to_vec(&json!({"schema_version": 1, "accounts": [], "next_cursor": null}))
+            .unwrap(),
+    )
+    .await;
+    answer_http_json(
+        &mut peer,
+        "/api/admin/account-groups/options?page=1&pageSize=200",
+        503,
+        "group-err",
+        json!({"code": 503, "message": "分组服务暂不可用"}),
+    )
+    .await;
+    assert_eq!(
+        peer.api_result().await,
+        (502, json!({"error": "读取宿主目录失败：分组服务暂不可用"}))
     );
 }
 

@@ -2,6 +2,27 @@
 import type { PluginHost } from '@/api/host'
 import { json } from './reply'
 
+const groups = [
+  {
+    id: 'grp-main',
+    name: '主力号池',
+    color: '#2563EBFF',
+    enabled: true,
+  },
+  {
+    id: 'grp-new',
+    name: '新号观察',
+    color: '#16A34AFF',
+    enabled: true,
+  },
+  {
+    id: 'grp-backup',
+    name: '备用池',
+    color: '#D97706FF',
+    enabled: false,
+  },
+]
+
 const accounts = [
   {
     id: 'acc-1',
@@ -9,6 +30,7 @@ const accounts = [
     email: 'plus01@example.com',
     provider: 'openai',
     enabled: true,
+    groupIds: ['grp-main', 'grp-new'],
   },
   {
     id: 'acc-2',
@@ -16,6 +38,7 @@ const accounts = [
     email: null,
     provider: 'openai',
     enabled: true,
+    groupIds: ['grp-main'],
   },
   {
     id: 'acc-3',
@@ -23,6 +46,7 @@ const accounts = [
     email: 'xai03@example.com',
     provider: 'xai',
     enabled: true,
+    groupIds: [],
   },
   {
     id: 'acc-4',
@@ -30,6 +54,7 @@ const accounts = [
     email: null,
     provider: 'openai',
     enabled: false,
+    groupIds: ['grp-main'],
   },
   {
     id: 'acc-5',
@@ -37,6 +62,7 @@ const accounts = [
     email: 'pro05@example.com',
     provider: 'openai',
     enabled: true,
+    groupIds: ['grp-new', 'grp-backup'],
   },
   {
     id: 'acc-6',
@@ -44,6 +70,7 @@ const accounts = [
     email: 'new06@example.com',
     provider: 'openai',
     enabled: true,
+    groupIds: ['grp-new'],
   },
 ]
 
@@ -132,11 +159,33 @@ export const request: PluginHost['request'] = async (input) => {
   if (input.method === 'GET' && input.path === 'api/options') {
     return json({
       keys: [
-        { id: 'key-main', name: '主力 Key', enabled: true },
-        { id: 'key-off', name: '已停用 Key', enabled: false },
-        { id: 'key-probe', name: 'Test 专用', enabled: true },
+        {
+          id: 'key-main',
+          name: '主力 Key',
+          enabled: true,
+          groupIds: ['grp-main'],
+        },
+        {
+          id: 'key-new',
+          name: '新号 Key',
+          enabled: true,
+          groupIds: ['grp-new'],
+        },
+        {
+          id: 'key-off',
+          name: '已停用 Key',
+          enabled: false,
+          groupIds: ['grp-backup'],
+        },
+        {
+          id: 'key-probe',
+          name: 'Test 专用',
+          enabled: true,
+          groupIds: [],
+        },
       ],
       accounts,
+      groups,
     })
   }
   if (input.method === 'GET' && input.path === 'api/health') {

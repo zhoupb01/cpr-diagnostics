@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Account, ClientKey } from '@/api/accountTypes'
+import type { AccountGroup, ClientKey } from '@/api/accountTypes'
 import { ZButton, ZInputNumber, ZSelect, ZTextarea } from '@codex-proxy/ui'
 import { CircleAlert } from '@lucide/vue'
 import { computed } from 'vue'
@@ -7,7 +7,9 @@ import { MAX_CONCURRENCY, MAX_REPEAT, REASONING_EFFORTS } from '@/constants'
 
 const props = defineProps<{
   keys: ClientKey[]
-  accounts: Account[]
+  groups: AccountGroup[]
+  usableIds: string[]
+  uncoveredCount: number
   models: string[]
   loading: boolean
   modelsLoading: boolean
@@ -32,22 +34,41 @@ const prompt = defineModel<string>('prompt', { required: true })
 const repeat = defineModel<number>('repeat', { required: true })
 const concurrency = defineModel<number>('concurrency', { required: true })
 
+const groupMap = computed(() => new Map(props.groups.map(group => [group.id, group])))
+
+function keyGroupSummary(key: ClientKey) {
+  if (key.groupIds.length === 0)
+    return '全部账号'
+  return key.groupIds.map((id) => {
+    const group = groupMap.value.get(id)
+    if (!group)
+      return id
+    return group.enabled
+      ? group.name
+      : `${group.name}（已禁用）`
+  }).join('、')
+}
+
 const keyOptions = computed(() => props.keys.map(key => ({
   label: key.name,
   value: key.id,
+  description: keyGroupSummary(key),
   disabled: !key.enabled,
 })))
 const effortOptions = REASONING_EFFORTS.map(effort => ({ label: effort, value: effort }))
 const modelOptions = computed(() => props.models.map(id => ({ label: id, value: id })))
 const editingDisabled = computed(() => props.loading || props.running)
 
-const usableIds = computed(() => props.accounts.filter(account => account.enabled).map(account => account.id))
-const allSelected = computed(() => usableIds.value.length > 0 && accountIds.value.length === usableIds.value.length)
+const allSelected = computed(() =>
+  props.usableIds.length > 0 && props.usableIds.every(id => accountIds.value.includes(id)),
+)
 
-function toggleAll() {
-  accountIds.value = allSelected.value
-    ? []
-    : usableIds.value
+function selectAll() {
+  accountIds.value = [...props.usableIds]
+}
+
+function clearSelection() {
+  accountIds.value = []
 }
 </script>
 
@@ -60,12 +81,24 @@ function toggleAll() {
       <div class="flex items-center gap-2 text-z-sm text-z-text-secondary">
         已选 {{ accountIds.length }} 个号
         <ZButton
+          v-if="!allSelected"
           variant="link"
           size="small"
+          class="px-0!"
           :disabled="editingDisabled || usableIds.length === 0"
-          @click="toggleAll"
+          @click="selectAll"
         >
-          {{ allSelected ? '清空' : '全选' }}
+          全选
+        </ZButton>
+        <ZButton
+          v-if="accountIds.length > 0"
+          variant="link"
+          size="small"
+          class="px-0!"
+          :disabled="editingDisabled"
+          @click="clearSelection"
+        >
+          清空
         </ZButton>
       </div>
     </div>
@@ -138,6 +171,14 @@ function toggleAll() {
         aria-label="题目"
       />
     </div>
+    <p
+      v-if="uncoveredCount > 0 && clientKeyId"
+      class="m-0 flex items-start gap-2 text-z-xs text-z-warning-text"
+      role="status"
+    >
+      <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      当前 Key 绑了分组，已选账号里有 {{ uncoveredCount }} 个不在它的可用分组内
+    </p>
     <ZButton
       v-if="!running"
       type="primary"

@@ -1,8 +1,12 @@
+import type { SelectOption } from '@codex-proxy/ui'
 import type { Ref } from 'vue'
-import type { Account, AccountHealth, CacheReport, HealthReport, ModelUsage } from '@/api/accountTypes'
+import type { Account, AccountGroup, AccountHealth, CacheReport, HealthReport, ModelUsage } from '@/api/accountTypes'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getCache, getHealth } from '@/api/account'
 import { CACHE_PERIODS, LOW_CACHE_HIT_RATE, MIN_CACHE_REQUESTS, REFRESH_MS } from '@/constants'
+
+const ALL_GROUPS_FILTER = 'all'
+const UNASSIGNED_GROUP_FILTER = 'unassigned'
 
 export interface CacheUsage {
   requests: number
@@ -18,6 +22,16 @@ export interface AccountCard extends Account {
   lastUsedMs: number | null
   // 还没读到时为 null
   cache: CacheUsage | null
+}
+
+export interface AccountGroupSection {
+  key: string
+  title: string
+  color: string | null
+  groupEnabled: boolean
+  cards: AccountCard[]
+  allIds: string[]
+  attentionIds: string[]
 }
 
 const STATUS_ORDER = { missing: 0, mixed: 1, ok: 2 }
@@ -44,10 +58,38 @@ export function isLow(card: AccountCard) {
   return rate !== null && rate < LOW_CACHE_HIT_RATE
 }
 
+function needsAttention(card: AccountCard) {
+  return isLow(card) || (card.marked && card.health?.status !== 'ok')
+}
+
 function markerRank(card: AccountCard) {
   return card.health
     ? STATUS_ORDER[card.health.status]
     : 3
+}
+
+function sortGroupCards(list: AccountCard[]) {
+  const attention = list.filter(needsAttention).sort((a, b) => markerRank(a) - markerRank(b))
+  const fine = list.filter(card => !needsAttention(card))
+  return [
+    ...attention,
+    ...fine,
+  ]
+}
+
+function knownAccountGroupIds(card: AccountCard, knownGroupIds: Set<string>) {
+  return card.groupIds.filter(id => knownGroupIds.has(id))
+}
+
+function matchesGroupFilter(card: AccountCard, filter: string, knownGroupIds: Set<string>) {
+  if (filter === ALL_GROUPS_FILTER)
+    return true
+  const groupIds = knownAccountGroupIds(card, knownGroupIds)
+  if (filter === UNASSIGNED_GROUP_FILTER)
+    return groupIds.length === 0
+  if (filter.startsWith('group:'))
+    return groupIds.includes(filter.slice('group:'.length))
+  return true
 }
 
 function errorText(cause: unknown) {
@@ -56,10 +98,11 @@ function errorText(cause: unknown) {
     : String(cause)
 }
 
-export function useAccounts(accounts: Ref<Account[]>) {
+export function useAccounts(accounts: Ref<Account[]>, accountGroups: Ref<AccountGroup[]>) {
   const health = shallowRef<HealthReport>({ accounts: [], lastUsedMs: {} })
   const cache = shallowRef<CacheReport | null>(null)
   const period = ref(CACHE_PERIODS[0]!.value)
+  const groupFilter = ref(ALL_GROUPS_FILTER)
   const loading = ref(false)
   const healthError = ref('')
   const cacheError = ref('')
@@ -83,14 +126,97 @@ export function useAccounts(accounts: Ref<Account[]>) {
     })
   })
 
-  const groups = computed(() => {
-    const enabled = cards.value.filter(card => card.enabled)
-    const needsLook = (card: AccountCard) => isLow(card) || (card.marked && card.health?.status !== 'ok')
-    return {
-      attention: enabled.filter(needsLook).sort((a, b) => markerRank(a) - markerRank(b)),
-      fine: enabled.filter(card => !needsLook(card)),
-      disabled: cards.value.filter(card => !card.enabled),
+  const knownGroupIds = computed(() => new Set(accountGroups.value.map(group => group.id)))
+
+  const groupOptions = computed<SelectOption<string>[]>(() => {
+    const known = knownGroupIds.value
+    const enabledTotal = cards.value.filter(card => card.enabled).length
+    const options: SelectOption<string>[] = [
+      { value: ALL_GROUPS_FILTER, label: '全部分组', description: `${enabledTotal} 个` },
+    ]
+    for (const group of accountGroups.value) {
+      const members = cards.value.filter(card => card.groupIds.includes(group.id))
+      if (members.length === 0)
+        continue
+      const enabledCount = members.filter(card => card.enabled).length
+      options.push({
+        value: `group:${group.id}`,
+        label: group.enabled
+          ? group.name
+          : `${group.name}（已禁用）`,
+        description: `${enabledCount} 个`,
+      })
     }
+    const unassigned = cards.value.filter(card => knownAccountGroupIds(card, known).length === 0)
+    if (unassigned.length > 0) {
+      const enabledCount = unassigned.filter(card => card.enabled).length
+      options.push({
+        value: UNASSIGNED_GROUP_FILTER,
+        label: '未分组',
+        description: `${enabledCount} 个`,
+      })
+    }
+    return options
+  })
+
+  watch(groupOptions, (options) => {
+    if (!options.some(option => option.value === groupFilter.value))
+      groupFilter.value = ALL_GROUPS_FILTER
+  })
+
+  const sections = computed<AccountGroupSection[]>(() => {
+    const known = knownGroupIds.value
+    const enabledCards = cards.value.filter(card => card.enabled)
+    const list: AccountGroupSection[] = []
+    for (const group of accountGroups.value) {
+      const filterValue = `group:${group.id}`
+      if (groupFilter.value !== ALL_GROUPS_FILTER && groupFilter.value !== filterValue)
+        continue
+      const memberCards = sortGroupCards(enabledCards.filter(card => card.groupIds.includes(group.id)))
+      if (memberCards.length === 0)
+        continue
+      list.push({
+        key: filterValue,
+        title: group.name,
+        color: group.color,
+        groupEnabled: group.enabled,
+        cards: memberCards,
+        allIds: memberCards.map(card => card.id),
+        attentionIds: memberCards.filter(needsAttention).map(card => card.id),
+      })
+    }
+    if (groupFilter.value === ALL_GROUPS_FILTER || groupFilter.value === UNASSIGNED_GROUP_FILTER) {
+      const unassignedCards = sortGroupCards(
+        enabledCards.filter(card => knownAccountGroupIds(card, known).length === 0),
+      )
+      if (unassignedCards.length > 0) {
+        list.push({
+          key: UNASSIGNED_GROUP_FILTER,
+          title: '未分组',
+          color: null,
+          groupEnabled: true,
+          cards: unassignedCards,
+          allIds: unassignedCards.map(card => card.id),
+          attentionIds: unassignedCards.filter(needsAttention).map(card => card.id),
+        })
+      }
+    }
+    return list
+  })
+
+  const disabledCards = computed(() =>
+    cards.value.filter(card => !card.enabled && matchesGroupFilter(card, groupFilter.value, knownGroupIds.value)),
+  )
+
+  const filteredUsableIds = computed(() =>
+    cards.value
+      .filter(card => card.enabled && matchesGroupFilter(card, groupFilter.value, knownGroupIds.value))
+      .map(card => card.id),
+  )
+
+  const noMarkerData = computed(() => {
+    const marked = cards.value.filter(card => card.enabled && card.marked)
+    return marked.length > 0 && marked.every(card => !card.health && card.lastUsedMs === null)
   })
 
   async function refreshHealth() {
@@ -141,7 +267,12 @@ export function useAccounts(accounts: Ref<Account[]>) {
   onBeforeUnmount(() => window.clearInterval(timer))
 
   return {
-    groups,
+    sections,
+    disabledCards,
+    groupFilter,
+    groupOptions,
+    filteredUsableIds,
+    noMarkerData,
     period,
     loading,
     healthError,
