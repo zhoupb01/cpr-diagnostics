@@ -3,7 +3,7 @@
   "name": "diagnostics",
   "displayName": "体检台",
   "publisher": "zhoupb",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "账号 top_p 被动降智预警、数字指纹测真身与发题测试、代理连通性与多源 IP 纯净度批量体检",
   "license": "MIT",
   "author": "zhoupb",

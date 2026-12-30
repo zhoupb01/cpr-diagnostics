@@ -6,10 +6,7 @@ export const DEFAULT_PROMPT = `不使用任何外部工具回答以下问题：
 圆形       7      9      8
 五角星形   7      6      4`
 
-export const PROBE_MODES = [
-  { label: '指纹测降智', value: 'fingerprint' },
-  { label: '自定义发题', value: 'custom' },
-]
+export const AUTO_CLIENT_KEY = 'auto'
 
 export const FINGERPRINT_ROUND_OPTIONS = [
   { label: '3 轮（带置信度）', value: 3 },
@@ -27,10 +24,11 @@ export const DEFAULT_CONCURRENCY = 3
 
 export const REFRESH_MS = 30_000
 
-export const CACHE_PERIODS = [
-  { label: '24 小时', value: '1' },
-  { label: '7 天', value: '7' },
+export const CACHE_PERIOD_OPTIONS = [
+  { label: '24 小时缓存', value: '1' },
+  { label: '7 天缓存', value: '7' },
 ]
+
 // 请求太少时命中率没有意义，不显示
 export const MIN_CACHE_REQUESTS = 20
 // 低于这个数标红，并排到前面

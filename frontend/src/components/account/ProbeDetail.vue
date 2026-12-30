@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { ProbeReply } from '@/api/accountTypes'
-import { ZButton, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZNotification, ZTag } from '@codex-proxy/ui'
 import { Check, ChevronDown, Copy } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { extractProbeMeta } from '@/composables/useProbe'
+import { extractProbeMeta } from '@/utils/probeMeta'
 
 const props = defineProps<{
   reply: ProbeReply
@@ -29,6 +29,7 @@ function formatRaw(raw: Record<string, unknown>) {
 async function copyRaw(raw: Record<string, unknown>) {
   await navigator.clipboard.writeText(formatRaw(raw))
   copied.value = true
+  ZNotification.success({ message: '已复制原始响应 JSON' })
   window.clearTimeout(copiedTimer)
   copiedTimer = window.setTimeout(() => {
     copied.value = false

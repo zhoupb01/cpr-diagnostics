@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { FingerprintCandidate, FingerprintReply, FingerprintSample } from '@/api/accountTypes'
-import { ZButton, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZNotification, ZTag } from '@codex-proxy/ui'
 import { Check, ChevronDown, Copy } from '@lucide/vue'
-import { onBeforeUnmount, ref } from 'vue'
-import { extractProbeMeta } from '@/composables/useProbe'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { formatSeconds } from '@/utils/accountFormat'
+import { extractProbeMeta } from '@/utils/probeMeta'
 
 const props = defineProps<{
   reply: FingerprintReply
@@ -12,6 +13,11 @@ const props = defineProps<{
 const expandedRounds = ref(new Set<number>())
 const copiedRound = ref<number | null>(null)
 let copiedTimer: number | undefined
+
+const sampleItems = computed(() => props.reply.samples.map(sample => ({
+  sample,
+  meta: extractProbeMeta(sample.rawResponse),
+})))
 
 onBeforeUnmount(() => window.clearTimeout(copiedTimer))
 
@@ -38,15 +44,11 @@ function candidateLabel(candidate: FingerprintCandidate) {
   return candidate.score.toFixed(2)
 }
 
-function seconds(ms: number) {
-  return `${(ms / 1000).toFixed(1)} 秒`
-}
-
 function sampleSummary(sample: FingerprintSample) {
   const parts = [
     `${sample.parsedCount}/${sample.expectedCount} 个数字`,
-    sample.firstTokenMs !== null && `首字 ${seconds(sample.firstTokenMs)}`,
-    `共 ${seconds(sample.totalMs)}`,
+    sample.firstTokenMs !== null && `首字 ${formatSeconds(sample.firstTokenMs)}`,
+    `共 ${formatSeconds(sample.totalMs)}`,
   ].filter(Boolean)
   return parts.join(' · ')
 }
@@ -58,6 +60,7 @@ function formatRaw(raw: Record<string, unknown>) {
 async function copyRaw(round: number, raw: Record<string, unknown>) {
   await navigator.clipboard.writeText(formatRaw(raw))
   copiedRound.value = round
+  ZNotification.success({ message: '已复制原始响应 JSON' })
   window.clearTimeout(copiedTimer)
   copiedTimer = window.setTimeout(() => {
     copiedRound.value = null
@@ -79,10 +82,10 @@ async function copyRaw(round: number, raw: Record<string, unknown>) {
         <li
           v-for="candidate in reply.candidates"
           :key="candidate.model"
-          class="grid grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)_3.25rem] items-center gap-2"
+          class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_3.5rem] items-center gap-2.5"
         >
           <span
-            class="truncate"
+            class="truncate font-mono"
             :class="candidate.model === 'gpt-5.6-luna' ? 'font-emphasis text-z-error-text' : 'text-z-text'"
           >
             {{ candidate.model }}
@@ -99,12 +102,12 @@ async function copyRaw(round: number, raw: Record<string, unknown>) {
       </ul>
     </div>
 
-    <div v-if="reply.samples.length" class="grid gap-2">
+    <div v-if="sampleItems.length" class="grid gap-2">
       <div class="font-emphasis text-z-text-secondary">
         采样明细
       </div>
       <div
-        v-for="sample in reply.samples"
+        v-for="{ sample, meta } in sampleItems"
         :key="sample.round"
         class="grid gap-1.5 rounded-z border border-z-border-secondary bg-z-fill-quaternary p-2.5"
       >
@@ -121,17 +124,17 @@ async function copyRaw(round: number, raw: Record<string, unknown>) {
           v-if="sample.rawResponse"
           class="flex flex-wrap items-center gap-1"
         >
-          <ZTag v-if="extractProbeMeta(sample.rawResponse).outputTokens !== null" size="small">
-            输出 {{ extractProbeMeta(sample.rawResponse).outputTokens?.toLocaleString('en-US') }}
+          <ZTag v-if="meta.outputTokens !== null" size="small">
+            输出 {{ meta.outputTokens.toLocaleString('en-US') }}
           </ZTag>
-          <ZTag v-if="extractProbeMeta(sample.rawResponse).reasoningTokens !== null" size="small">
-            思考 {{ extractProbeMeta(sample.rawResponse).reasoningTokens?.toLocaleString('en-US') }}
+          <ZTag v-if="meta.reasoningTokens !== null" size="small">
+            思考 {{ meta.reasoningTokens.toLocaleString('en-US') }}
           </ZTag>
-          <ZTag v-if="extractProbeMeta(sample.rawResponse).errorCode" type="danger" size="small">
-            错误码 {{ extractProbeMeta(sample.rawResponse).errorCode }}
+          <ZTag v-if="meta.errorCode" type="danger" size="small">
+            错误码 {{ meta.errorCode }}
           </ZTag>
-          <ZTag v-if="extractProbeMeta(sample.rawResponse).retryAfter" type="warning" size="small">
-            retry-after {{ extractProbeMeta(sample.rawResponse).retryAfter }}s
+          <ZTag v-if="meta.retryAfter" type="warning" size="small">
+            retry-after {{ meta.retryAfter }}s
           </ZTag>
         </div>
         <p v-if="sample.error" class="m-0 whitespace-pre-wrap text-z-error-text">
