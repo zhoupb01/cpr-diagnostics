@@ -6,6 +6,19 @@ export const DEFAULT_PROMPT = `不使用任何外部工具回答以下问题：
 圆形       7      9      8
 五角星形   7      6      4`
 
+export const PROBE_MODES = [
+  { label: '指纹测降智', value: 'fingerprint' },
+  { label: '自定义发题', value: 'custom' },
+]
+
+export const FINGERPRINT_ROUND_OPTIONS = [
+  { label: '3 轮（带置信度）', value: 3 },
+  { label: '1 轮（快速初筛）', value: 1 },
+]
+export const DEFAULT_FINGERPRINT_ROUNDS = 3
+
+export const PREFERRED_MODELS = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']
+
 export const MAX_REPEAT = 10
 
 // 宿主管理桥同时最多 8 个在途请求，留出余量给读取列表等请求

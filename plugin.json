@@ -3,8 +3,8 @@
   "name": "diagnostics",
   "displayName": "体检台",
   "publisher": "zhoupb",
-  "version": "0.2.0",
-  "description": "账号健康监测与发题测试、代理连通性与多源 IP 纯净度批量体检",
+  "version": "0.3.0",
+  "description": "账号 top_p 被动降智预警、数字指纹测真身与发题测试、代理连通性与多源 IP 纯净度批量体检",
   "license": "MIT",
   "author": "zhoupb",
   "engines": {
@@ -15,8 +15,7 @@
   "contributes": {
     "middleware": {
       "version": 7,
-      "stages": ["request", "attempt"],
-      "omitBodyAt": ["request", "attempt"],
+      "stages": ["attempt"],
       "inputFormats": ["openai", "chat_completions"],
       "outputFormats": ["openai", "chat_completions"]
     },
@@ -28,19 +27,35 @@
   "state": [
     {
       "namespace": "marker_health",
-      "schemaVersion": 1,
+      "schemaVersion": 2,
+      "migratesFrom": [1],
       "schema": {
         "type": "object",
         "additionalProperties": {
           "type": "object",
-          "required": ["missStreak", "lastPresentMs", "lastMissingMs", "missingSinceMs", "lastModel", "lastCheckedMs"],
+          "required": [
+            "abnormalStreak",
+            "lastNormalMs",
+            "lastAbnormalMs",
+            "abnormalSinceMs",
+            "lastTopP",
+            "lastModel",
+            "lastCheckedMs",
+            "fingerprintModel",
+            "fingerprintDegraded",
+            "fingerprintAtMs"
+          ],
           "properties": {
-            "missStreak": { "type": "integer" },
-            "lastPresentMs": { "type": ["integer", "null"] },
-            "lastMissingMs": { "type": ["integer", "null"] },
-            "missingSinceMs": { "type": ["integer", "null"] },
+            "abnormalStreak": { "type": "integer" },
+            "lastNormalMs": { "type": ["integer", "null"] },
+            "lastAbnormalMs": { "type": ["integer", "null"] },
+            "abnormalSinceMs": { "type": ["integer", "null"] },
+            "lastTopP": { "type": ["number", "null"] },
             "lastModel": { "type": "string" },
-            "lastCheckedMs": { "type": "integer" }
+            "lastCheckedMs": { "type": "integer" },
+            "fingerprintModel": { "type": ["string", "null"] },
+            "fingerprintDegraded": { "type": ["boolean", "null"] },
+            "fingerprintAtMs": { "type": ["integer", "null"] }
           },
           "additionalProperties": false
         }

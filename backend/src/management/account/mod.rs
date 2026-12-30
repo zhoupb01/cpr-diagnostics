@@ -1,4 +1,5 @@
 mod cache;
+mod fingerprint;
 mod options;
 mod probe;
 
@@ -13,7 +14,8 @@ const OPTIONS: (&str, &str) = ("GET", "api/options");
 const HEALTH: (&str, &str) = ("GET", "api/health");
 const CACHE: (&str, &str) = ("POST", "api/cache");
 const PROBE: (&str, &str) = ("POST", "api/probe");
-pub(super) const ROUTES: [(&str, &str); 5] = [OPTIONS, HEALTH, CACHE, MODELS, PROBE];
+const FINGERPRINT: (&str, &str) = ("POST", "api/fingerprint");
+pub(super) const ROUTES: [(&str, &str); 6] = [OPTIONS, HEALTH, CACHE, MODELS, PROBE, FINGERPRINT];
 
 fn catalog_error(fault: PluginFault) -> ApiError {
     (502, format!("读取宿主目录失败：{}", fault.message))
@@ -31,6 +33,7 @@ pub(super) async fn route(
 ) -> Result<Value, ApiError> {
     match (call.request.method.as_str(), call.request.path.as_str()) {
         PROBE => probe::run(&call.host, health, decode(call)?).await,
+        FINGERPRINT => fingerprint::run(&call.host, health, decode(call)?).await,
         HEALTH => Ok(health.report()),
         CACHE => cache::read(&call.host, health.now(), decode(call)?).await,
         OPTIONS => {

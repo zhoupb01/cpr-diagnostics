@@ -36,7 +36,9 @@ pub(crate) fn registration(manifest: &Manifest) -> ManagementRegistration {
             ManagementPage {
                 id: "account-probe".into(),
                 title: "账号测试".into(),
-                description: Some("看每个账号的健康标记和缓存命中率，给指定账号发一道题".into()),
+                description: Some(
+                    "看每个账号的降智预警、指纹识别结果和缓存命中率，按账号测指纹或发题".into(),
+                ),
                 entry: "web/index.html".into(),
                 icon: None,
             },

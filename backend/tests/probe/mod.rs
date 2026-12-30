@@ -122,7 +122,7 @@ async fn event_failures_keep_the_provider_message() {
             used_result(&mut peer).await,
             (
                 200,
-                json!({"accountId":"acct8","marker":null,"output":"","firstTokenMs":null,"totalMs":0,"error":"provider unavailable","rawResponse":data})
+                json!({"accountId":"acct8","topP":null,"topPSignal":null,"output":"","firstTokenMs":null,"totalMs":0,"error":"provider unavailable","rawResponse":data})
             )
         );
     }
@@ -137,7 +137,7 @@ async fn execute_fault_is_a_probe_result() {
         peer.api_result().await,
         (
             200,
-            json!({"accountId":"acct8","marker":null,"output":"","firstTokenMs":null,"totalMs":0,"error":"account outside key scope","rawResponse":null})
+            json!({"accountId":"acct8","topP":null,"topPSignal":null,"output":"","firstTokenMs":null,"totalMs":0,"error":"account outside key scope","rawResponse":null})
         )
     );
 }
@@ -160,7 +160,7 @@ async fn read_fault_keeps_the_partial_answer() {
         used_result(&mut peer).await,
         (
             200,
-            json!({"accountId":"acct8","marker":null,"output":"half","firstTokenMs":0,"totalMs":0,"error":"upstream disconnected","rawResponse":null})
+            json!({"accountId":"acct8","topP":null,"topPSignal":null,"output":"half","firstTokenMs":0,"totalMs":0,"error":"upstream disconnected","rawResponse":null})
         )
     );
 }
@@ -186,7 +186,7 @@ async fn deadline_covers_execute_and_closes_pending_read_with_partial_output() {
         used_result(&mut peer).await,
         (
             200,
-            json!({"accountId":"acct8","marker":null,"output":"半","firstTokenMs":30000,"totalMs":170000,"error":"超过 170 秒没有结束","rawResponse":null})
+            json!({"accountId":"acct8","topP":null,"topPSignal":null,"output":"半","firstTokenMs":30000,"totalMs":170000,"error":"超过 170 秒没有结束","rawResponse":null})
         )
     );
 }
@@ -200,7 +200,7 @@ async fn deadline_also_stops_an_unanswered_execute() {
         peer.api_result().await,
         (
             200,
-            json!({"accountId":"acct8","marker":null,"output":"","firstTokenMs":null,"totalMs":170000,"error":"超过 170 秒没有结束","rawResponse":null})
+            json!({"accountId":"acct8","topP":null,"topPSignal":null,"output":"","firstTokenMs":null,"totalMs":170000,"error":"超过 170 秒没有结束","rawResponse":null})
         )
     );
 }
@@ -248,7 +248,7 @@ async fn terminal_events_return_the_full_json_alongside_the_measured_answer() {
             (
                 200,
                 json!({
-                    "accountId": "acct8", "marker": null, "output": "answer", "firstTokenMs": 8, "totalMs": 20,
+                    "accountId": "acct8", "topP": null, "topPSignal": null, "output": "answer", "firstTokenMs": 8, "totalMs": 20,
                     "error": null, "rawResponse": terminal
                 })
             )
@@ -295,7 +295,7 @@ async fn pinned_request_measures_only_nonempty_text_and_keeps_delta_order() {
         used_result(&mut peer).await,
         (
             200,
-            json!({"accountId":"acct8","marker":null,"output":" 一\n二","firstTokenMs":20,"totalMs":43,"error":null,"rawResponse":null})
+            json!({"accountId":"acct8","topP":null,"topPSignal":null,"output":" 一\n二","firstTokenMs":20,"totalMs":43,"error":null,"rawResponse":null})
         )
     );
 }

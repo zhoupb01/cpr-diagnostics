@@ -1,9 +1,9 @@
-//! 对固定账号执行一次模型请求并测量文本返回时间
+//! 对固定账号执行一次模型请求并测量文本返回时间与 top_p
 
 use crate::account::{
     health::Health,
     host_calls,
-    marker::{ProbeMarker, event_type},
+    marker::{ProbeSignal, event_type},
 };
 use gateway_plugin_sdk::{
     PluginFault, SendState,
@@ -17,6 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Duration, Instant, sleep_until, timeout};
 
+pub(super) const DEADLINE_SECS: u64 = 170;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ProbeRequest {
@@ -28,16 +30,35 @@ pub(super) struct ProbeRequest {
     reasoning_effort: Option<String>,
 }
 
-#[derive(Default)]
+pub(super) struct ExecutionOutput {
+    pub(super) sent: bool,
+    pub(super) signal: ProbeSignal,
+    pub(super) text: String,
+    pub(super) first_token_ms: Option<u128>,
+    pub(super) total_ms: u128,
+    pub(super) raw_response: Option<Value>,
+    pub(super) error: Option<String>,
+}
+
 struct Output {
     sent: bool,
-    marker: ProbeMarker,
+    signal: ProbeSignal,
     text: String,
     first_token_ms: Option<u128>,
     raw_response: Option<Value>,
 }
 
 impl Output {
+    fn new(requested_model: String) -> Self {
+        Self {
+            sent: false,
+            signal: ProbeSignal::new(requested_model),
+            text: String::new(),
+            first_token_ms: None,
+            raw_response: None,
+        }
+    }
+
     fn fault(&mut self, fault: PluginFault) -> String {
         self.sent |= fault.send_state != SendState::NotSent;
         fault.message
@@ -45,7 +66,7 @@ impl Output {
 
     fn record(&mut self, event: ExecutionEvent, start: Instant) -> Result<(), String> {
         self.sent = true;
-        self.marker.observe(&event);
+        self.signal.observe(&event);
         let Some(wire) = event.wire else {
             return Ok(());
         };
@@ -59,7 +80,7 @@ impl Output {
             _ => return Ok(()),
         };
         let name = event_type(name.as_deref(), &data);
-        self.marker.wire(name, &data);
+        self.signal.wire(name, &data);
         match name {
             Some("response.output_text.delta") => {
                 if let Some(delta) = data["delta"].as_str().filter(|s| !s.is_empty()) {
@@ -94,6 +115,55 @@ impl Output {
     }
 }
 
+pub(super) async fn execute_once(
+    host: &HostClient,
+    execute: ModelExecuteRequest,
+    body: Vec<u8>,
+    deadline: Instant,
+) -> ExecutionOutput {
+    let mut output = Output::new(execute.model.clone());
+    let mut stream = None;
+    let start = Instant::now();
+    let reading = async {
+        let opened = host_calls::execute(host, execute, body)
+            .await
+            .map_err(|fault| output.fault(fault))?;
+        let handle = stream.insert(opened.stream);
+        loop {
+            let (batch, end) = host_calls::read(host, handle)
+                .await
+                .map_err(|fault| output.fault(fault))?;
+            for event in batch.events {
+                output.record(event, start)?;
+            }
+            if end {
+                return Ok::<(), String>(());
+            }
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = sleep_until(deadline) => Err("超过 170 秒没有结束".into()),
+        result = reading => result,
+    };
+    let total_ms = start.elapsed().as_millis();
+    if result.is_err()
+        && let Some(handle) = stream
+    {
+        // 为管理页留出回包时间，父调用结束时宿主也会回收句柄
+        let _ = timeout(Duration::from_secs(1), host_calls::close(host, handle)).await;
+    }
+    ExecutionOutput {
+        sent: output.sent,
+        signal: output.signal,
+        text: output.text,
+        first_token_ms: output.first_token_ms,
+        total_ms,
+        raw_response: output.raw_response,
+        error: result.err(),
+    }
+}
+
 pub(super) async fn run(
     host: &HostClient,
     health: &Health,
@@ -116,7 +186,6 @@ pub(super) async fn run(
     if let Some(effort) = reasoning_effort {
         body["reasoning"] = json!({"effort": effort});
     }
-    let body = body.to_string().into_bytes();
     let execute = ModelExecuteRequest {
         client_key_id: Some(client_key_id),
         account_id: Some(account_id.clone()),
@@ -126,56 +195,23 @@ pub(super) async fn run(
         provider: None,
         previous_response_id: None,
     };
-    let mut output = Output::default();
-    let mut stream = None;
-    let start = Instant::now();
-    let reading = async {
-        let opened = host_calls::execute(host, execute, body)
-            .await
-            .map_err(|fault| output.fault(fault))?;
-        let handle = stream.insert(opened.stream);
-        loop {
-            let (batch, end) = host_calls::read(host, handle)
-                .await
-                .map_err(|fault| output.fault(fault))?;
-            for event in batch.events {
-                output.record(event, start)?;
-            }
-            if end {
-                return Ok::<(), String>(());
-            }
-        }
-    };
-    let result = tokio::select! {
-        biased;
-        _ = sleep_until(start + Duration::from_secs(170)) => Err("超过 170 秒没有结束".into()),
-        result = reading => result,
-    };
-    let total_ms = start.elapsed().as_millis();
-    if result.is_err()
-        && let Some(handle) = stream
-    {
-        // 为管理页留出回包时间，父调用结束时宿主也会回收句柄
-        let _ = timeout(Duration::from_secs(1), host_calls::close(host, handle)).await;
-    }
+    let deadline = Instant::now() + Duration::from_secs(DEADLINE_SECS);
+    let output = execute_once(host, execute, body.to_string().into_bytes(), deadline).await;
     if output.sent {
         health.used_now(&account_id);
     }
-    let marker = match output.marker.result() {
-        Some((model, Some(marker))) => {
-            health.record(&account_id, model, marker);
-            json!(marker)
-        }
-        Some((_, None)) => json!("hidden"),
-        None => Value::Null,
-    };
+    let top_p_signal = output.signal.signal().map(|(watched, top_p, signal)| {
+        health.record_top_p(&account_id, watched, top_p, signal);
+        signal
+    });
     Ok(json!({
-        "marker": marker,
         "accountId": account_id,
         "firstTokenMs": output.first_token_ms,
-        "totalMs": total_ms,
+        "totalMs": output.total_ms,
         "output": output.text,
         "rawResponse": output.raw_response,
-        "error": result.err(),
+        "error": output.error,
+        "topP": output.signal.top_p(),
+        "topPSignal": top_p_signal,
     }))
 }

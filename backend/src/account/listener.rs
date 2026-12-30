@@ -1,12 +1,14 @@
 use super::{
     health::Health,
-    marker::{HTTP, METADATA, PROVIDER, header_marker, watched, websocket_marker},
+    marker::{
+        PROVIDER, TopPSignal, classify_top_p, explicit_top_p, extract_top_p_bytes, watched,
+    },
 };
 use gateway_plugin_sdk::{
     PluginFault, SendState,
     call::{
-        middleware::MiddlewareMount,
-        observation::{Event, RequestCompleted, WebSocketResponse},
+        middleware::{MiddlewareMount, MiddlewareTransport},
+        observation::{Event, RequestCompleted, RequestOutcome},
     },
     client::{Empty, HostClient, MiddlewareResponse, RequestCall, TypedCall, TypedReply},
 };
@@ -15,16 +17,18 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-struct Attempt {
+struct PendingAttempt {
     request: String,
     index: u32,
-    model: Option<&'static str>,
-    http_account: Option<String>,
+    account_id: String,
+    model: &'static str,
+    top_p: f64,
+    signal: TopPSignal,
 }
 
 pub(crate) struct Listener {
     pub(crate) health: Health,
-    attempts: Mutex<VecDeque<Attempt>>,
+    attempts: Mutex<VecDeque<PendingAttempt>>,
 }
 
 impl Listener {
@@ -40,64 +44,65 @@ impl Listener {
         call: RequestCall,
     ) -> Result<MiddlewareResponse, PluginFault> {
         match call.request.head.mount {
-            MiddlewareMount::Request => self.request(call).await,
             MiddlewareMount::Attempt => self.attempt(call).await,
+            _ => call.next.run(call.request).await,
         }
     }
 
-    // 上游响应头只在 request 层可见，账号和模型只在 attempt 层可见，用请求 ID 拼起来
-    async fn request(&self, call: RequestCall) -> Result<MiddlewareResponse, PluginFault> {
-        let id = call.request.head.request_id.clone();
-        let response = call.next.run(call.request).await?;
-        let last = self
-            .attempts
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|a| a.request == id)
-            .and_then(|a| a.model.zip(a.http_account.clone()));
-        if let Some((model, account)) = last
-            && (200..300).contains(&response.status)
-        {
-            let result = header_marker(&response.headers);
-            self.health.record(&account, model, result);
-        }
-        Ok(response)
-    }
-
-    async fn attempt(&self, call: RequestCall) -> Result<MiddlewareResponse, PluginFault> {
+    async fn attempt(
+        self: Arc<Self>,
+        call: RequestCall,
+    ) -> Result<MiddlewareResponse, PluginFault> {
         let head = &call.request.head;
-        let id = head.request_id.clone();
-        let index = head.attempt_index.unwrap();
-        let model =
-            watched(head.model.as_deref()).filter(|_| head.provider.as_deref() == Some(PROVIDER));
+        if head.provider.as_deref() != Some(PROVIDER)
+            || head.operation != "generate"
+            || head.transport == MiddlewareTransport::Internal
         {
-            let mut attempts = self.attempts.lock().unwrap();
-            if attempts.len() == 4096 {
-                attempts.pop_front();
+            return call.next.run(call.request).await;
+        }
+        let (Some(index), Some(account_id)) = (head.attempt_index, head.account_id.clone()) else {
+            return call.next.run(call.request).await;
+        };
+        let explicit = head.body_omitted || explicit_top_p(&call.request.body);
+        let request_id = head.request_id.clone();
+        let req_model = head.model.clone();
+        let mut response = call.next.run(call.request).await?;
+        let model = response
+            .metadata
+            .as_deref()
+            .and_then(|meta| watched(meta.upstream_model.as_deref()))
+            .or_else(|| watched(req_model.as_deref()));
+        let Some(model) = model else {
+            return Ok(response);
+        };
+        if explicit || !(200..300).contains(&response.status) {
+            return Ok(response);
+        }
+        let listener = Arc::clone(&self);
+        let mut captured = false;
+        response.body = response.body.inspect_frames(move |frame| {
+            if captured {
+                return;
             }
-            attempts.push_back(Attempt {
-                request: id.clone(),
-                index,
-                model,
-                http_account: None,
-            });
-        }
-        let response = call.next.run(call.request).await?;
-        // WebSocket 临时改走 HTTP 时这里仍是 websocket，分不清就不记
-        if let Some(meta) = &response.metadata
-            && meta.transport == HTTP
-            && let Some(attempt) = self
-                .attempts
-                .lock()
-                .unwrap()
-                .iter_mut()
-                .rev()
-                .find(|a| a.index == index && a.request == id)
-        {
-            attempt.http_account = Some(meta.provider_account_id.clone());
-        }
+            let Some(top_p) = extract_top_p_bytes(&frame.payload) else {
+                return;
+            };
+            captured = true;
+            if let Some(signal) = classify_top_p(top_p) {
+                let mut attempts = listener.attempts.lock().unwrap();
+                if attempts.len() == 4096 {
+                    attempts.pop_front();
+                }
+                attempts.push_back(PendingAttempt {
+                    request: request_id.clone(),
+                    index,
+                    account_id: account_id.clone(),
+                    model,
+                    top_p,
+                    signal,
+                });
+            }
+        })?;
         Ok(response)
     }
 
@@ -107,14 +112,13 @@ impl Listener {
     ) -> Result<TypedReply<Empty>, PluginFault> {
         match call.request {
             Event::RequestCompleted(event) => self.completed(&call.host, *event).await,
-            Event::WebSocketResponse(event) => {
-                self.websocket(&call.host, *event, &call.payload).await;
-            }
+            Event::WebSocketResponse(_) => (),
         }
         Ok(TypedReply::new(Empty {}))
     }
 
     async fn completed(&self, host: &HostClient, event: RequestCompleted) {
+        let pending = self.take_attempt(&event.request_id, event.terminal.attempt_count);
         if event.provider.as_deref() != Some(PROVIDER)
             || event.terminal.send_state == SendState::NotSent
         {
@@ -125,29 +129,26 @@ impl Listener {
         };
         self.health.load(host).await;
         self.health.used(&id, event.completed_at_ms);
+        if let Some(attempt) = pending
+            && attempt.account_id == id
+            && event.operation == "generate"
+            && event.terminal.outcome == RequestOutcome::Succeeded
+            && event
+                .terminal
+                .client_status_code
+                .is_none_or(|code| (200..300).contains(&code))
+        {
+            self.health
+                .record_top_p(&id, attempt.model, attempt.top_p, attempt.signal);
+        }
         self.health.save(host).await;
     }
 
-    async fn websocket(&self, host: &HostClient, event: WebSocketResponse, payload: &[u8]) {
-        if event.event_type.as_deref() != Some(METADATA) || event.provider != PROVIDER {
-            return;
-        }
-        // 同一轮可能有多条 metadata，不能在第一次命中后删除
-        let model = self
-            .attempts
-            .lock()
-            .unwrap()
+    fn take_attempt(&self, request_id: &str, index: u32) -> Option<PendingAttempt> {
+        let mut attempts = self.attempts.lock().unwrap();
+        let position = attempts
             .iter()
-            .rev()
-            .find(|a| a.index == event.attempt_index && a.request == event.request_id)
-            .and_then(|a| a.model);
-        self.health.load(host).await;
-        if let Some(model) = model
-            && let Some(id) = event.account_id
-            && let Ok(data) = serde_json::from_slice(payload)
-        {
-            self.health.record(&id, model, websocket_marker(&data));
-        }
-        self.health.save(host).await;
+            .rposition(|item| item.request == request_id && item.index == index)?;
+        attempts.remove(position)
     }
 }

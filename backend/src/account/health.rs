@@ -1,7 +1,7 @@
-//! 每个账号的健康标记和最后使用时间
+//! 每个账号的降智预警状态、指纹识别结果和最后使用时间
 
 use super::{
-    marker::{Account, Marker},
+    marker::{Account, TopPSignal},
     store::Store,
 };
 use gateway_plugin_sdk::client::HostClient;
@@ -26,12 +26,20 @@ impl Health {
         (self.now)()
     }
 
-    pub(crate) fn record(&self, id: &str, model: &str, marker: Marker) {
+    pub(crate) fn record_top_p(&self, id: &str, model: &str, top_p: f64, signal: TopPSignal) {
         let now = (self.now)();
         self.markers.update(id, |account| {
             let before = account.status(now);
-            account.record(model, marker, now);
+            account.record_top_p(model, top_p, signal, now);
             account.status(now) != before
+        });
+    }
+
+    pub(crate) fn record_fingerprint(&self, id: &str, predicted_model: &str, degraded: bool) {
+        let now = (self.now)();
+        self.markers.update(id, |account| {
+            account.record_fingerprint(predicted_model, degraded, now);
+            true
         });
     }
 

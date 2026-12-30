@@ -16,8 +16,8 @@ export interface CacheUsage {
 }
 
 export interface AccountCard extends Account {
-  // 健康标记只看 OpenAI
-  marked: boolean
+  // 降智预警与指纹识别针对 OpenAI 账号
+  monitored: boolean
   health: AccountHealth | null
   lastUsedMs: number | null
   // 还没读到时为 null
@@ -34,7 +34,12 @@ export interface AccountGroupSection {
   attentionIds: string[]
 }
 
-const STATUS_ORDER = { missing: 0, mixed: 1, ok: 2 }
+const STATUS_ORDER = {
+  degraded: 0,
+  abnormal: 1,
+  suspect: 2,
+  ok: 3,
+}
 
 function sum(models: ModelUsage[], key: 'requests' | 'inputTokens' | 'cachedInputTokens') {
   return models.reduce((total, model) => total + model[key], 0)
@@ -53,23 +58,23 @@ function summarize(models: ModelUsage[]): CacheUsage {
   }
 }
 
-export function isLow(card: AccountCard) {
+export function lowCacheHitRate(card: AccountCard) {
   const rate = card.cache?.hitRate ?? null
   return rate !== null && rate < LOW_CACHE_HIT_RATE
 }
 
 function needsAttention(card: AccountCard) {
-  return isLow(card) || (card.marked && card.health?.status !== 'ok')
+  return lowCacheHitRate(card) || (card.monitored && card.health !== null && card.health.status !== 'ok')
 }
 
-function markerRank(card: AccountCard) {
+function statusRank(card: AccountCard) {
   return card.health
     ? STATUS_ORDER[card.health.status]
-    : 3
+    : 4
 }
 
 function sortGroupCards(list: AccountCard[]) {
-  const attention = list.filter(needsAttention).sort((a, b) => markerRank(a) - markerRank(b))
+  const attention = list.filter(needsAttention).sort((a, b) => statusRank(a) - statusRank(b))
   const fine = list.filter(card => !needsAttention(card))
   return [
     ...attention,
@@ -113,12 +118,14 @@ export function useAccounts(accounts: Ref<Account[]>, accountGroups: Ref<Account
     return accounts.value.map((account) => {
       const record = byId.get(account.id) ?? null
       const models = cache.value?.accounts[account.id]
+      const fallbackUsed = record && record.lastCheckedMs > 0
+        ? record.lastCheckedMs
+        : record?.fingerprintAtMs ?? null
       return {
         ...account,
-        marked: account.provider === 'openai',
+        monitored: account.provider === 'openai',
         health: record,
-        // 查过标记也说明用过，没收到完成事件时用它
-        lastUsedMs: health.value.lastUsedMs[account.id] ?? record?.lastCheckedMs ?? null,
+        lastUsedMs: health.value.lastUsedMs[account.id] ?? fallbackUsed,
         cache: models
           ? summarize(models)
           : null,
@@ -214,9 +221,9 @@ export function useAccounts(accounts: Ref<Account[]>, accountGroups: Ref<Account
       .map(card => card.id),
   )
 
-  const noMarkerData = computed(() => {
-    const marked = cards.value.filter(card => card.enabled && card.marked)
-    return marked.length > 0 && marked.every(card => !card.health && card.lastUsedMs === null)
+  const noHealthData = computed(() => {
+    const monitored = cards.value.filter(card => card.enabled && card.monitored)
+    return monitored.length > 0 && monitored.every(card => !card.health && card.lastUsedMs === null)
   })
 
   async function refreshHealth() {
@@ -272,7 +279,7 @@ export function useAccounts(accounts: Ref<Account[]>, accountGroups: Ref<Account
     groupFilter,
     groupOptions,
     filteredUsableIds,
-    noMarkerData,
+    noHealthData,
     period,
     loading,
     healthError,

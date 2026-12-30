@@ -1,7 +1,6 @@
-//! 模型和标记可能分属不同事件，收齐后每次测试只记一次
-//! 宿主不把 HTTP 响应头交给发起请求的插件，走 HTTP 的测试看不到标记
+//! 主动探针流里采集模型名与首个有效 top_p
 
-use super::{METADATA, Marker, watched, websocket_marker};
+use super::{TopPSignal, classify_top_p, extract_top_p, round_top_p, watched};
 use gateway_plugin_sdk::call::model::{CanonicalEvent, ExecutionEvent, WirePayload};
 use serde_json::Value;
 
@@ -10,14 +9,21 @@ pub(crate) fn event_type<'a>(name: Option<&'a str>, data: &'a Value) -> Option<&
 }
 
 #[derive(Default)]
-pub(crate) struct ProbeMarker {
+pub(crate) struct ProbeSignal {
+    requested_model: Option<String>,
     model: Option<String>,
     response_model: Option<String>,
-    http: bool,
-    websocket: Option<Marker>,
+    top_p: Option<f64>,
 }
 
-impl ProbeMarker {
+impl ProbeSignal {
+    pub(crate) fn new(requested_model: impl Into<String>) -> Self {
+        Self {
+            requested_model: Some(requested_model.into()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn observe(&mut self, event: &ExecutionEvent) {
         for fact in &event.facts {
             if let CanonicalEvent::Started {
@@ -30,18 +36,14 @@ impl ProbeMarker {
                 self.model = Some(model.clone());
             }
         }
-        match event.wire.as_ref().map(|wire| &wire.payload) {
-            Some(WirePayload::WebSocket {
-                data: None,
-                message,
-                event,
-            }) => {
-                if let Ok(data) = serde_json::from_slice::<Value>(message) {
-                    self.wire(event_type(event.as_deref(), &data), &data);
-                }
-            }
-            Some(WirePayload::Json { .. }) => self.http = true,
-            _ => (),
+        if let Some(WirePayload::WebSocket {
+            data: None,
+            message,
+            event,
+        }) = event.wire.as_ref().map(|wire| &wire.payload)
+            && let Ok(data) = serde_json::from_slice::<Value>(message)
+        {
+            self.wire(event_type(event.as_deref(), &data), &data);
         }
     }
 
@@ -52,14 +54,34 @@ impl ProbeMarker {
         {
             self.response_model = Some(model.to_owned());
         }
-        if name == Some(METADATA) {
-            self.websocket = Some(websocket_marker(data));
+        if self.top_p.is_none()
+            && let Some(value) = extract_top_p(name, data)
+        {
+            self.top_p = Some(value);
         }
     }
 
-    // 内层为空表示走了 HTTP，看不到标记
-    pub(crate) fn result(self) -> Option<(&'static str, Option<Marker>)> {
-        let model = watched(self.model.or(self.response_model).as_deref())?;
-        (self.http || self.websocket.is_some()).then_some((model, self.websocket))
+    pub(crate) fn top_p(&self) -> Option<f64> {
+        self.top_p.map(round_top_p)
+    }
+
+    pub(crate) fn signal(&self) -> Option<(&'static str, f64, TopPSignal)> {
+        let model = self
+            .model
+            .as_deref()
+            .and_then(|value| watched(Some(value)))
+            .or_else(|| {
+                self.response_model
+                    .as_deref()
+                    .and_then(|value| watched(Some(value)))
+            })
+            .or_else(|| {
+                self.requested_model
+                    .as_deref()
+                    .and_then(|value| watched(Some(value)))
+            })?;
+        let top_p = self.top_p?;
+        let signal = classify_top_p(top_p)?;
+        Some((model, round_top_p(top_p), signal))
     }
 }

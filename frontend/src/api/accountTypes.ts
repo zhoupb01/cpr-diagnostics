@@ -27,6 +27,11 @@ export interface ProbeOptions {
   groups: AccountGroup[]
 }
 
+export type ProbeMode = 'fingerprint' | 'custom'
+export type TopPSignal = 'normal' | 'abnormal'
+export type AccountHealthStatus = 'ok' | 'suspect' | 'abnormal' | 'degraded'
+export type FingerprintVerdict = 'degraded' | 'normal' | 'inconclusive' | 'failed'
+
 export interface ProbeInput {
   clientKeyId: string
   accountId: string
@@ -35,15 +40,26 @@ export interface ProbeInput {
   prompt: string
 }
 
+export interface FingerprintInput {
+  clientKeyId: string
+  accountId: string
+  model: string
+  rounds: number
+}
+
 export interface AccountHealth {
   accountId: string
-  status: 'ok' | 'mixed' | 'missing'
-  missStreak: number
-  lastPresentMs: number | null
-  lastMissingMs: number | null
-  missingSinceMs: number | null
+  status: AccountHealthStatus
+  abnormalStreak: number
+  lastNormalMs: number | null
+  lastAbnormalMs: number | null
+  abnormalSinceMs: number | null
+  lastTopP: number | null
   lastModel: string
   lastCheckedMs: number
+  fingerprintModel: string | null
+  fingerprintDegraded: boolean | null
+  fingerprintAtMs: number | null
 }
 
 export interface HealthReport {
@@ -71,6 +87,41 @@ export interface ProbeReply {
   output: string
   error: string | null
   rawResponse: Record<string, unknown> | null
-  // hidden 表示请求走了 HTTP，插件拿不到响应头
-  marker: 'present' | 'missing' | 'hidden' | null
+  topP: number | null
+  topPSignal: TopPSignal | null
+}
+
+export interface FingerprintCandidate {
+  model: string
+  family: string
+  probability: number | null
+  score: number
+}
+
+export interface FingerprintSample {
+  round: number
+  expectedCount: number
+  parsedCount: number
+  minimumCount: number
+  accepted: boolean
+  firstTokenMs: number | null
+  totalMs: number
+  output: string
+  rawResponse: Record<string, unknown> | null
+  error: string | null
+}
+
+export interface FingerprintReply {
+  accountId: string
+  verdict: FingerprintVerdict
+  prediction: string | null
+  probability: number | null
+  validRounds: number
+  requestedRounds: number
+  totalMs: number
+  topP: number | null
+  topPSignal: TopPSignal | null
+  candidates: FingerprintCandidate[]
+  samples: FingerprintSample[]
+  error: string | null
 }

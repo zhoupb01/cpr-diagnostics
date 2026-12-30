@@ -1,4 +1,12 @@
-import type { CacheReport, HealthReport, ProbeInput, ProbeOptions, ProbeReply } from './accountTypes'
+import type {
+  CacheReport,
+  FingerprintInput,
+  FingerprintReply,
+  HealthReport,
+  ProbeInput,
+  ProbeOptions,
+  ProbeReply,
+} from './accountTypes'
 import { request } from './host'
 
 export function getOptions(): Promise<ProbeOptions> {
@@ -20,4 +28,8 @@ export function getCache(accountIds: string[], days: number): Promise<CacheRepor
 
 export function runProbe(input: ProbeInput): Promise<ProbeReply> {
   return request('POST', 'api/probe', input)
+}
+
+export function runFingerprint(input: FingerprintInput): Promise<FingerprintReply> {
+  return request('POST', 'api/fingerprint', input)
 }

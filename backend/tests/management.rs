@@ -322,6 +322,25 @@ async fn invalid_requests_return_json_errors_before_any_host_call() {
     let mut extra = valid;
     extra["other"] = json!(1);
     cases.push(("POST", "api/probe", Some(extra), 400));
+    let fp_valid = json!({"clientKeyId":"k","accountId":"a","model":"m","rounds":3});
+    for field in ["clientKeyId", "accountId", "model"] {
+        let mut empty = fp_valid.clone();
+        empty[field] = json!("");
+        let mut missing = fp_valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        for bad in [empty, missing] {
+            cases.push(("POST", "api/fingerprint", Some(bad), 400));
+        }
+    }
+    for bad_rounds in [json!(0), json!(2), json!(4), json!("3")] {
+        let mut bad = fp_valid.clone();
+        bad["rounds"] = bad_rounds;
+        cases.push(("POST", "api/fingerprint", Some(bad), 400));
+    }
+    let mut fp_extra = fp_valid;
+    fp_extra["other"] = json!(1);
+    cases.push(("POST", "api/fingerprint", Some(fp_extra), 400));
+    cases.push(("GET", "api/fingerprint", None, 404));
     for (method, path, body, expected) in cases {
         peer.api(method, path, body).await;
         let (status, error) = peer.api_result().await;
@@ -373,13 +392,14 @@ async fn registration_matches_page_routes_and_manifest_resources() {
         assert!(resources.contains(&path.as_str()));
     }
     let routes = registration["routes"].as_array().unwrap();
-    assert_eq!(routes.len(), 7);
+    assert_eq!(routes.len(), 8);
     for (method, path) in [
         ("GET", "api/options"),
         ("GET", "api/health"),
         ("POST", "api/cache"),
         ("POST", "api/models"),
         ("POST", "api/probe"),
+        ("POST", "api/fingerprint"),
         ("POST", "api/batch-ip-api"),
         ("POST", "api/check-proxy"),
     ] {
@@ -396,7 +416,7 @@ async fn registration_matches_page_routes_and_manifest_resources() {
         (
             "account-probe",
             "账号测试",
-            "看每个账号的健康标记和缓存命中率，给指定账号发一道题",
+            "看每个账号的降智预警、指纹识别结果和缓存命中率，按账号测指纹或发题",
         ),
         (
             "proxy-checker",

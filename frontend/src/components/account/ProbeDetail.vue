@@ -58,9 +58,6 @@ async function copyRaw(raw: Record<string, unknown>) {
         retry-after {{ meta.retryAfter }}s
       </ZTag>
     </div>
-    <p v-if="reply.marker === 'hidden'" class="m-0 text-z-text-secondary">
-      这次请求走了 HTTP，宿主不把响应头交给插件，所以看不到标记。用同一道题再测一次，可能会走 WebSocket，就能看到；只走 HTTP 的账号要等真实请求
-    </p>
     <p v-if="reply.error" class="m-0 whitespace-pre-wrap text-z-error-text">
       {{ reply.error }}
     </p>

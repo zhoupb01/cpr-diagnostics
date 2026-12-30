@@ -1,15 +1,24 @@
-import type { Account, AccountGroup, ClientKey, ProbeReply } from '@/api/accountTypes'
+import type { Account, AccountGroup, ClientKey, FingerprintReply, ProbeMode, ProbeReply } from '@/api/accountTypes'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { getOptions, listModels, runProbe } from '@/api/account'
-import { DEFAULT_CONCURRENCY, DEFAULT_PROMPT, DEFAULT_REASONING_EFFORT, PREFERRED_KEY_PATTERN } from '@/constants'
+import { getOptions, listModels, runFingerprint, runProbe } from '@/api/account'
+import {
+  DEFAULT_CONCURRENCY,
+  DEFAULT_FINGERPRINT_ROUNDS,
+  DEFAULT_PROMPT,
+  DEFAULT_REASONING_EFFORT,
+  PREFERRED_KEY_PATTERN,
+  PREFERRED_MODELS,
+} from '@/constants'
 
 export interface ProbeRow {
   id: string
+  mode: ProbeMode
   accountId: string
   accountName: string
   requestNumber: number
   started: boolean
   reply: ProbeReply | null
+  fingerprint: FingerprintReply | null
 }
 
 export interface ProbeMeta {
@@ -80,11 +89,13 @@ export function useProbe() {
   const modelsLoading = ref(false)
   const loadError = ref('')
 
+  const mode = ref<ProbeMode>('fingerprint')
   const clientKeyId = ref('')
   const model = ref('')
   const accountIds = ref<string[]>([])
   const reasoningEffort = ref(DEFAULT_REASONING_EFFORT)
   const prompt = ref(DEFAULT_PROMPT)
+  const fingerprintRounds = ref(DEFAULT_FINGERPRINT_ROUNDS)
   const repeat = ref(1)
   const concurrency = ref(DEFAULT_CONCURRENCY)
 
@@ -110,7 +121,10 @@ export function useProbe() {
   })
 
   const canRun = computed(() => Boolean(
-    clientKeyId.value && model.value && accountIds.value.length && prompt.value.trim(),
+    clientKeyId.value
+    && model.value
+    && accountIds.value.length
+    && (mode.value === 'fingerprint' || prompt.value.trim()),
   ))
 
   function syncKeyToSelection(selectedIds: string[]) {
@@ -166,7 +180,7 @@ export function useProbe() {
         return
       models.value = list
       if (!list.includes(model.value))
-        model.value = list[0] ?? ''
+        model.value = PREFERRED_MODELS.find(preferred => list.includes(preferred)) ?? list[0] ?? ''
     }
     catch (error) {
       if (id === clientKeyId.value)
@@ -184,39 +198,83 @@ export function useProbe() {
       return
     const names = new Map(accounts.value.map(account => [account.id, account.name]))
     const uniqueAccountIds = Array.from(new Set(accountIds.value))
-    const input = {
+    const activeMode = mode.value
+    const selectedRounds = fingerprintRounds.value
+    const probeInput = {
       clientKeyId: clientKeyId.value,
       model: model.value,
       reasoningEffort: reasoningEffort.value,
       prompt: prompt.value,
     }
-    rows.value = uniqueAccountIds.flatMap(accountId => Array.from({ length: repeat.value }, (_, index) => ({
-      id: `${accountId}#${index + 1}`,
-      accountId,
-      accountName: names.get(accountId) ?? accountId,
-      requestNumber: index + 1,
-      started: false,
-      reply: null,
-    })))
+    rows.value = activeMode === 'fingerprint'
+      ? uniqueAccountIds.map(accountId => ({
+          id: `fp:${accountId}`,
+          mode: 'fingerprint',
+          accountId,
+          accountName: names.get(accountId) ?? accountId,
+          requestNumber: 1,
+          started: false,
+          reply: null,
+          fingerprint: null,
+        }))
+      : uniqueAccountIds.flatMap(accountId => Array.from({ length: repeat.value }, (_, index) => ({
+          id: `${accountId}#${index + 1}`,
+          mode: 'custom' as const,
+          accountId,
+          accountName: names.get(accountId) ?? accountId,
+          requestNumber: index + 1,
+          started: false,
+          reply: null,
+          fingerprint: null,
+        })))
     running.value = true
     stopping.value = false
     let nextIndex = 0
     async function worker() {
       while (!stopping.value && nextIndex < rows.value.length) {
-        const row = rows.value[nextIndex++]
+        const row = rows.value[nextIndex++]!
         row.started = true
-        try {
-          row.reply = await runProbe({ ...input, accountId: row.accountId })
+        if (activeMode === 'fingerprint') {
+          try {
+            row.fingerprint = await runFingerprint({
+              clientKeyId: probeInput.clientKeyId,
+              accountId: row.accountId,
+              model: probeInput.model,
+              rounds: selectedRounds,
+            })
+          }
+          catch (error) {
+            row.fingerprint = {
+              accountId: row.accountId,
+              verdict: 'failed',
+              prediction: null,
+              probability: null,
+              validRounds: 0,
+              requestedRounds: selectedRounds,
+              totalMs: 0,
+              topP: null,
+              topPSignal: null,
+              candidates: [],
+              samples: [],
+              error: errorText(error),
+            }
+          }
         }
-        catch (error) {
-          row.reply = {
-            accountId: row.accountId,
-            firstTokenMs: null,
-            totalMs: 0,
-            output: '',
-            error: errorText(error),
-            rawResponse: null,
-            marker: null,
+        else {
+          try {
+            row.reply = await runProbe({ ...probeInput, accountId: row.accountId })
+          }
+          catch (error) {
+            row.reply = {
+              accountId: row.accountId,
+              firstTokenMs: null,
+              totalMs: 0,
+              output: '',
+              error: errorText(error),
+              rawResponse: null,
+              topP: null,
+              topPSignal: null,
+            }
           }
         }
       }
@@ -245,11 +303,13 @@ export function useProbe() {
     loading,
     modelsLoading,
     loadError,
+    mode,
     clientKeyId,
     model,
     accountIds,
     reasoningEffort,
     prompt,
+    fingerprintRounds,
     repeat,
     concurrency,
     rows,

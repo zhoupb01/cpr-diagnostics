@@ -47,7 +47,8 @@ impl Peer {
         assert_eq!(params["key"], "accounts");
         assert_eq!(params["expected_version"], expected);
         self.answer(id, json!({"version":version}), vec![]).await;
-        json!({"version":version,"schema_version":1,"value":params["value"]})
+        let schema_version = if namespace == "marker_health" { 2 } else { 1 };
+        json!({"version":version,"schema_version":schema_version,"value":params["value"]})
     }
 
     pub async fn cold() -> Self {
@@ -137,7 +138,12 @@ impl Peer {
                     },
                     resource_stream: matches!(stage, Stage::Request | Stage::Attempt),
                     resource_scope_id: "scope".into(),
-                    request_id: Some("request".into()),
+                    request_id: Some(
+                        params["request_id"]
+                            .as_str()
+                            .unwrap_or("request")
+                            .into(),
+                    ),
                     attempt_id: None,
                     account_id: params["account_id"].as_str().map(str::to_owned),
                     credential_revision: None,

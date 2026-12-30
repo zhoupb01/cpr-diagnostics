@@ -11,7 +11,7 @@ const props = defineProps<{
   sections: AccountGroupSection[]
   disabledCards: Card[]
   groupOptions: SelectOption<string>[]
-  noMarkerData: boolean
+  noHealthData: boolean
   loading: boolean
   selectable: boolean
   healthError: string
@@ -26,7 +26,7 @@ const showDisabled = ref(false)
 const collapsedKeys = ref<string[]>([])
 
 const errors = computed(() => [
-  props.healthError && `健康标记没读到：${props.healthError}`,
+  props.healthError && `健康状态没读到：${props.healthError}`,
   props.cacheError && `缓存命中率没读到：${props.cacheError}`,
 ].filter(Boolean))
 
@@ -87,8 +87,8 @@ function toggleIds(ids: string[]) {
       <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       {{ error }}
     </p>
-    <p v-if="noMarkerData && !healthError && !loading" class="m-0 text-z-sm text-z-text-secondary">
-      还没收到标记。如果一直这样，检查插件设置里的「请求开始」「每次尝试」「上游 WebSocket 事件」「请求完成与用量」有没有都打开。
+    <p v-if="noHealthData && !healthError && !loading" class="m-0 text-z-sm text-z-text-secondary">
+      还没有请求记录。若一直为空，请检查插件高级设置中的「每次尝试」与「请求完成与用量」是否已开启。
     </p>
     <p v-if="sections.length === 0 && disabledCards.length === 0 && !loading" class="m-0 text-z-sm text-z-text-secondary">
       当前筛选下没有账号

@@ -23,6 +23,9 @@ pub fn plugin(manifest: Manifest, now: fn() -> u64) -> Result<ComposedPlugin, Au
     let observer = Arc::clone(&listener);
     let requests = Arc::clone(&listener);
     PluginBuilder::from_manifest(manifest)?
+        .on(methods::STATE_MIGRATE, |call| async move {
+            account::migrate(call)
+        })?
         .middleware(move |call| Arc::clone(&requests).middleware(call))?
         .on(methods::OBSERVE, move |call| {
             Arc::clone(&observer).observe(call)

@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import type { AccountGroup, ClientKey } from '@/api/accountTypes'
-import { ZButton, ZInputNumber, ZSelect, ZTextarea } from '@codex-proxy/ui'
+import type { AccountGroup, ClientKey, ProbeMode } from '@/api/accountTypes'
+import { ZButton, ZInputNumber, ZSegmented, ZSelect, ZTextarea } from '@codex-proxy/ui'
 import { CircleAlert } from '@lucide/vue'
 import { computed } from 'vue'
-import { MAX_CONCURRENCY, MAX_REPEAT, REASONING_EFFORTS } from '@/constants'
+import {
+  FINGERPRINT_ROUND_OPTIONS,
+  MAX_CONCURRENCY,
+  MAX_REPEAT,
+  PROBE_MODES,
+  REASONING_EFFORTS,
+} from '@/constants'
 
 const props = defineProps<{
   keys: ClientKey[]
@@ -26,11 +32,13 @@ const emit = defineEmits<{
   stop: []
 }>()
 
+const mode = defineModel<ProbeMode>('mode', { required: true })
 const clientKeyId = defineModel<string>('clientKeyId', { required: true })
 const model = defineModel<string>('model', { required: true })
 const accountIds = defineModel<string[]>('accountIds', { required: true })
 const reasoningEffort = defineModel<string>('reasoningEffort', { required: true })
 const prompt = defineModel<string>('prompt', { required: true })
+const fingerprintRounds = defineModel<number>('fingerprintRounds', { required: true })
 const repeat = defineModel<number>('repeat', { required: true })
 const concurrency = defineModel<number>('concurrency', { required: true })
 
@@ -62,6 +70,14 @@ const editingDisabled = computed(() => props.loading || props.running)
 const allSelected = computed(() =>
   props.usableIds.length > 0 && props.usableIds.every(id => accountIds.value.includes(id)),
 )
+
+const runLabel = computed(() => {
+  if (!accountIds.value.length)
+    return '先勾账号'
+  return mode.value === 'fingerprint'
+    ? '开始测降智'
+    : '开始测试'
+})
 
 function selectAll() {
   accountIds.value = [...props.usableIds]
@@ -102,6 +118,15 @@ function clearSelection() {
         </ZButton>
       </div>
     </div>
+
+    <ZSegmented
+      v-model="mode"
+      :options="PROBE_MODES"
+      :disabled="editingDisabled"
+      class="w-full"
+      aria-label="测试方式"
+    />
+
     <div class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
       <span>客户端 Key</span>
       <ZSelect
@@ -113,7 +138,11 @@ function clearSelection() {
         aria-label="客户端 Key"
       />
     </div>
-    <div class="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
+
+    <div
+      class="grid gap-3"
+      :class="mode === 'custom' ? 'grid-cols-[minmax(0,1fr)_7rem]' : 'grid-cols-1'"
+    >
       <div class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
         <span>模型</span>
         <ZSelect
@@ -126,7 +155,7 @@ function clearSelection() {
           aria-label="模型"
         />
       </div>
-      <div class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
+      <div v-if="mode === 'custom'" class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
         <span>思考等级</span>
         <ZSelect
           v-model="reasoningEffort"
@@ -136,8 +165,18 @@ function clearSelection() {
         />
       </div>
     </div>
+
     <div class="grid grid-cols-2 gap-3">
-      <div class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
+      <div v-if="mode === 'fingerprint'" class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
+        <span>采样轮数</span>
+        <ZSelect
+          v-model="fingerprintRounds"
+          :options="FINGERPRINT_ROUND_OPTIONS"
+          :disabled="editingDisabled"
+          aria-label="采样轮数"
+        />
+      </div>
+      <div v-else class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
         <span>每个账号测几次</span>
         <ZInputNumber
           v-model="repeat"
@@ -162,7 +201,8 @@ function clearSelection() {
         />
       </div>
     </div>
-    <div class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
+
+    <div v-if="mode === 'custom'" class="grid min-w-0 gap-1.5 text-z-xs font-emphasis text-z-text-secondary">
       <span>题目</span>
       <ZTextarea
         v-model="prompt"
@@ -171,6 +211,7 @@ function clearSelection() {
         aria-label="题目"
       />
     </div>
+
     <p
       v-if="uncoveredCount > 0 && clientKeyId"
       class="m-0 flex items-start gap-2 text-z-xs text-z-warning-text"
@@ -179,6 +220,7 @@ function clearSelection() {
       <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       当前 Key 绑了分组，已选账号里有 {{ uncoveredCount }} 个不在它的可用分组内
     </p>
+
     <ZButton
       v-if="!running"
       type="primary"
@@ -186,7 +228,7 @@ function clearSelection() {
       :disabled="loading || !canRun"
       @click="emit('run')"
     >
-      {{ accountIds.length ? '开始测试' : '先勾账号' }}
+      {{ runLabel }}
     </ZButton>
     <ZButton v-else class="w-full" :loading="stopping" :disabled="stopping" @click="emit('stop')">
       {{ stopping ? '等进行中的请求结束' : `停止（${finished} / ${total} 测完）` }}

@@ -1,13 +1,15 @@
 use super::support::Peer;
-use gateway_plugin_sdk::{Message, Stage};
+use gateway_plugin_sdk::{ErrorCode, Frame, Message, PluginFault, Stage};
 use serde_json::{Value, json};
 
-const SOL: &str = "gpt-6.2-sol";
 const ASTRA: &str = "gpt-6.3-astra";
+const ASTRA_PREV: &str = "gpt-6.2-astra";
+const SOL: &str = "gpt-6.2-sol";
 
-async fn begin(peer: &mut Peer, stage: Stage, head: Value) -> u64 {
+async fn begin_attempt(peer: &mut Peer, head: Value, body: Vec<u8>) -> u64 {
     let mut params = json!({
-        "body_omitted":true,"settings_sources":null,"request_id":"request","client_key_id":"k",
+        "mount":"attempt","attempt_index":1,"provider":"openai","model":ASTRA,"account_id":"acct_x",
+        "body_omitted":false,"settings_sources":null,"request_id":"request","client_key_id":"k",
         "account_group_ids":[],"operation":"generate","protocol":"openai",
         "endpoint":"/v1/responses","transport":"http_sse","account_relation":"unknown"
     });
@@ -15,26 +17,18 @@ async fn begin(peer: &mut Peer, stage: Stage, head: Value) -> u64 {
         .as_object_mut()
         .unwrap()
         .extend(head.as_object().unwrap().clone());
-    peer.start_call("middleware.handle", stage, params, vec![])
+    peer.start_call("middleware.handle", Stage::Attempt, params, body)
         .await;
-    let (id, params, payload) = peer.callback("host.middleware.next").await;
-    assert_eq!(params, json!({"body":"preserve","header_mutations":[]}));
+    let (id, next_params, payload) = peer.callback("host.middleware.next").await;
+    assert_eq!(next_params, json!({"body":"preserve","header_mutations":[]}));
     assert!(payload.is_empty());
     id
 }
 
-async fn begin_attempt(peer: &mut Peer, index: u32, provider: &str, model: &str) -> u64 {
-    let head = json!({
-        "mount":"attempt","attempt_index":index,"provider":provider,"model":model,"account_id":"acct_x"
-    });
-    begin(peer, Stage::Attempt, head).await
-}
-
-// 返回原样转交的响应，不读正文、不改头
-async fn pass_through(peer: &mut Peer, next: u64, metadata: Value, status: u16, headers: Value) {
+async fn pass_through(peer: &mut Peer, next: u64, metadata: Value, status: u16) {
     let body = json!({"handle":"opaque","framing":"sse_event"});
     let mut response = json!({
-        "response":"original","protocol":"openai","status":status,"headers":headers,"body":body
+        "response":"original","protocol":"openai","status":status,"headers":[],"body":body
     });
     if !metadata.is_null() {
         response["metadata"] = metadata;
@@ -54,262 +48,304 @@ async fn pass_through(peer: &mut Peer, next: u64, metadata: Value, status: u16, 
     ));
 }
 
-// 宿主在 attempt 层固定给 200 和空响应头
-async fn attempt_from(peer: &mut Peer, index: u32, provider: &str, model: &str, transport: &str) {
-    let next = begin_attempt(peer, index, provider, model).await;
+async fn inspect_attempt(
+    peer: &mut Peer,
+    request_id: &str,
+    index: u32,
+    model: &str,
+    frames: Vec<Vec<u8>>,
+) {
+    let next = begin_attempt(
+        peer,
+        json!({"request_id":request_id,"attempt_index":index,"model":model}),
+        br#"{"model":"gpt-6.3-astra","input":"hi"}"#.to_vec(),
+    )
+    .await;
     let metadata = json!({
-        "provider":provider,"provider_account_id":"acct_x","transport":transport,"upstream_model":model
+        "provider":"openai","provider_account_id":"acct_x","transport":"http_sse","upstream_model":model
     });
-    pass_through(peer, next, metadata, 200, json!([])).await;
-}
-
-async fn attempt(peer: &mut Peer, index: u32, model: &str, transport: &str) {
-    attempt_from(peer, index, "openai", model, transport).await;
-}
-
-async fn begin_request(peer: &mut Peer) -> u64 {
-    begin(
-        peer,
-        Stage::Request,
-        json!({"mount":"request","model":ASTRA}),
-    )
-    .await
-}
-
-fn marked() -> Value {
-    json!([{"name":"X-Codex-Safety-Buffering-Enabled","value":"MA=="}])
-}
-
-#[tokio::test]
-async fn proxy_routes_leave_pending_http_markers_for_the_next_account_request() {
-    let mut peer = Peer::start().await;
-    let next = begin_request(&mut peer).await;
-    attempt(&mut peer, 1, ASTRA, "http_sse").await;
-    pass_through(&mut peer, next, Value::Null, 200, marked()).await;
-
-    peer.api("POST", "api/batch-ip-api", Some(json!({"ips":[]})))
-        .await;
-    assert_eq!(peer.api_result().await, (200, json!({"results":{}})));
-    peer.api(
-        "POST",
-        "api/check-proxy",
-        Some(json!({"host":"example.org","port":0})),
+    peer.answer(
+        next,
+        json!({
+            "response":"original","protocol":"openai","status":200,"headers":[],
+            "body":{"handle":"opaque","framing":"sse_event"},
+            "metadata":metadata
+        }),
+        vec![],
     )
     .await;
+    let Message::Result { result, .. } = peer.receive().await.message else {
+        unreachable!()
+    };
     assert_eq!(
-        peer.api_result().await,
-        (400, json!({"error":"代理端口必须在 1 到 65535 之间"}))
+        result,
+        json!({"response":"original","header_mutations":[],
+        "body":{"kind":"stream","framing":"sse_event"}})
     );
-
-    peer.api("GET", "api/health", None).await;
-    let saved = peer.save_state(Value::Null, 1).await;
-    assert_eq!(saved["value"]["acct_x"]["lastModel"], ASTRA);
-    assert_eq!(peer.api_result().await.0, 200);
-}
-
-#[tokio::test]
-async fn http_joins_request_headers_with_the_attempt_account_and_passes_the_response_through() {
-    let mut peer = Peer::start().await;
-    let next = begin_request(&mut peer).await;
-    attempt(&mut peer, 1, ASTRA, "http_sse").await;
-    pass_through(&mut peer, next, Value::Null, 200, marked()).await;
-    peer.api("GET", "api/health", None).await;
-    peer.save_state(Value::Null, 1).await;
-    assert_eq!(
-        peer.api_result().await,
-        (
-            200,
-            json!({"accounts":[{
-                "accountId":"acct_x","status":"ok","missStreak":0,"lastPresentMs":1797343643287_u64,
-                "lastMissingMs":null,"missingSinceMs":null,"lastModel":ASTRA,"lastCheckedMs":1797343643287_u64
-            }],"lastUsedMs":{}})
+    let total = frames.len();
+    for (i, payload) in frames.into_iter().enumerate() {
+        let (read_id, read_params, _) = peer.callback("host.middleware.body_read").await;
+        assert_eq!(read_params["handle"], "opaque");
+        let source_id = (i + 1) as u64;
+        let terminal = i + 1 == total;
+        peer.answer(
+            read_id,
+            json!({"framing":"sse_event","eof":false,"terminal":terminal,"source_id":source_id}),
+            payload,
         )
-    );
-    let next = begin_request(&mut peer).await;
-    attempt(&mut peer, 1, SOL, "http_sse").await;
-    let headers = json!([{"name":"x-codex-safety-buffering-faster-model","value":"MQ=="}]);
-    pass_through(&mut peer, next, Value::Null, 200, headers).await;
-    peer.api("GET", "api/health", None).await;
-    peer.save_state(json!(1), 2).await;
-    let row = &peer.api_result().await.1["accounts"][0];
-    assert_eq!(row["status"], "mixed");
-    assert_eq!(row["missStreak"], 1);
-    assert_eq!(row["lastModel"], SOL);
-}
-
-#[tokio::test]
-async fn http_ignores_failures_websocket_other_providers_and_a_last_attempt_on_another_model() {
-    let mut peer = Peer::start().await;
-    let review = "codex-auto-review";
-    for (provider, model, transport, status) in [
-        ("openai", ASTRA, "http_sse", 503),
-        ("openai", ASTRA, "websocket", 200),
-        ("openai", ASTRA, "http_json", 200),
-        ("other", ASTRA, "http_sse", 200),
-        ("openai", review, "http_sse", 200),
-    ] {
-        let next = begin_request(&mut peer).await;
-        attempt(&mut peer, 1, ASTRA, "http_sse").await;
-        attempt_from(&mut peer, 2, provider, model, transport).await;
-        pass_through(&mut peer, next, Value::Null, status, json!([])).await;
+        .await;
+        let chunk = peer.receive().await;
+        assert!(matches!(chunk.message, Message::Stream { .. }));
     }
-    peer.api("GET", "api/health", None).await;
-    assert_eq!(
-        peer.api_result().await.1,
-        json!({"accounts":[],"lastUsedMs":{}})
-    );
+    let (eof_id, _, _) = peer.callback("host.middleware.body_read").await;
+    peer.answer(
+        eof_id,
+        json!({"framing":"sse_event","eof":true,"terminal":false,"source_id":0}),
+        vec![],
+    )
+    .await;
+    assert!(matches!(
+        peer.receive().await.message,
+        Message::End { error: None, .. }
+    ));
 }
 
-async fn observe(peer: &mut Peer, index: u32, event: &str, payload: Vec<u8>) {
-    peer.start_call("observer.observe", Stage::Observation, json!({
-        "event":"websocket_response","data":{
-            "event_id":"e","request_id":"request","config_revision":1,"operation":"generate",
-            "protocol":"openai","provider":"openai","attempt_index":index,"sequence":1,
-            "payload_included":true,"requested_model":ASTRA,"account_id":"acct_x","event_type":event
+async fn completed(
+    peer: &mut Peer,
+    request_id: &str,
+    provider: &str,
+    outcome: &str,
+    send_state: &str,
+    at: u64,
+) {
+    let params = json!({
+        "event":"request_completed","data":{
+            "event_id":"e","request_id":request_id,"config_revision":1,"operation":"generate",
+            "account_id":"acct_x","provider":provider,"upstream_model":ASTRA,"completed_at_ms":at,
+            "terminal":{"outcome":outcome,"send_state":send_state,"attempt_count":1,"client_status_code":200},
+            "usage":{}
         }
-    }),payload).await;
-}
-
-async fn websocket(peer: &mut Peer, index: u32, headers: Value) {
-    let event = "codex.response.metadata";
-    observe(
-        peer,
-        index,
-        event,
-        serde_json::to_vec(&json!({"type":event,"headers":headers})).unwrap(),
-    )
-    .await;
+    });
+    peer.start_call("observer.observe", Stage::Observation, params, vec![])
+        .await;
 }
 
 #[tokio::test]
-async fn websocket_uses_each_metadata_message_and_the_actual_attempt_model_only() {
+async fn state_migration_clears_v1_marker_health_and_rejects_unsupported_versions() {
+    let mut peer = Peer::cold().await;
+    let payload = serde_json::to_vec(&json!({
+        "namespace": "marker_health",
+        "from_schema_version": 1,
+        "to_schema_version": 2,
+        "records": [{"key": "accounts", "value": {"acct_x": {"missStreak": 2}}, "version": 5}]
+    }))
+    .unwrap();
+    let frame = peer
+        .call(
+            "plugin.state.migrate",
+            Stage::Configuration,
+            json!({}),
+            payload,
+        )
+        .await;
+    let result: Value = serde_json::from_slice(&frame.payload).unwrap();
+    assert_eq!(result, json!({"changes":[{"action":"delete","key":"accounts"}]}));
+
+    let bad = serde_json::to_vec(&json!({
+        "namespace": "last_used",
+        "from_schema_version": 1,
+        "to_schema_version": 2,
+        "records": []
+    }))
+    .unwrap();
+    peer.start_call("plugin.state.migrate", Stage::Configuration, json!({}), bad)
+        .await;
+    let Message::Error { error, .. } = peer.receive().await.message else {
+        panic!("预期迁移版本拒绝")
+    };
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn passive_top_p_tracks_suspect_abnormal_and_recovery_across_sse_and_json() {
     let mut peer = Peer::start().await;
-    attempt(&mut peer, 1, SOL, "websocket").await;
-    let review = "codex-auto-review";
-    attempt(&mut peer, 2, review, "websocket").await;
-    websocket(&mut peer, 2, json!({})).await;
-    peer.result().await;
-    observe(
+    inspect_attempt(
         &mut peer,
+        "req-1",
         1,
-        "response.output_text.delta",
-        b"not json".to_vec(),
+        ASTRA,
+        vec![
+            b"event: response.created\ndata: {\"response\":{\"top_p\":1.0}}\n\n".to_vec(),
+            b"event: response.output_text.delta\ndata: {\"delta\":\"ok\"}\n\n".to_vec(),
+        ],
     )
     .await;
+    completed(&mut peer, "req-1", "openai", "succeeded", "sent", 100).await;
+    peer.save_state(Value::Null, 1).await;
+    peer.save_to("last_used", Value::Null, 1).await;
     peer.result().await;
+
+    peer.api("GET", "api/health", None).await;
+    let row = &peer.api_result().await.1["accounts"][0];
+    assert_eq!(row["accountId"], "acct_x");
+    assert_eq!(row["status"], "ok");
+    assert_eq!(row["lastTopP"], 1.0);
+    assert_eq!(row["abnormalStreak"], 0);
+
+    // 连续 3 次 0.98 依次进入 suspect -> suspect -> abnormal
+    for step in 1..=3_u32 {
+        let req = format!("req-ab-{step}");
+        inspect_attempt(
+            &mut peer,
+            &req,
+            1,
+            ASTRA_PREV,
+            vec![br#"{"type":"response.completed","response":{"top_p":0.9808}}"#.to_vec()],
+        )
+        .await;
+        completed(
+            &mut peer,
+            &req,
+            "openai",
+            "succeeded",
+            "sent",
+            100 + u64::from(step),
+        )
+        .await;
+        if step == 1 {
+            peer.save_state(json!(1), 2).await;
+        } else if step == 3 {
+            peer.save_state(json!(2), 3).await;
+        }
+        peer.result().await;
+    }
+
+    peer.api("GET", "api/health", None).await;
+    let row = &peer.api_result().await.1["accounts"][0];
+    assert_eq!(row["status"], "abnormal");
+    assert_eq!(row["abnormalStreak"], 3);
+    assert_eq!(row["lastTopP"], 0.9808);
+    assert_eq!(row["lastModel"], ASTRA_PREV);
+}
+
+#[tokio::test]
+async fn non_astra_explicit_top_p_internal_and_failed_requests_are_ignored() {
+    let mut peer = Peer::start().await;
+    // 非 Astra 模型、其他厂商、显式传 top_p、内部调用、非 generate 都直接透传
+    for (head, body, upstream) in [
+        (
+            json!({"model":SOL}),
+            br#"{"model":"gpt-6.2-sol","input":"hi"}"#.to_vec(),
+            SOL,
+        ),
+        (
+            json!({"provider":"xai","model":ASTRA}),
+            br#"{"model":"gpt-6.3-astra","input":"hi"}"#.to_vec(),
+            ASTRA,
+        ),
+        (
+            json!({"operation":"search","model":ASTRA}),
+            br#"{"model":"gpt-6.3-astra","input":"hi"}"#.to_vec(),
+            ASTRA,
+        ),
+        (
+            json!({"transport":"internal","model":ASTRA}),
+            br#"{"model":"gpt-6.3-astra","input":"hi"}"#.to_vec(),
+            ASTRA,
+        ),
+        (
+            json!({"model":ASTRA}),
+            br#"{"model":"gpt-6.3-astra","top_p":0.98,"input":"hi"}"#.to_vec(),
+            ASTRA,
+        ),
+        (
+            json!({"model":ASTRA,"body_omitted":true}),
+            vec![],
+            ASTRA,
+        ),
+    ] {
+        let next = begin_attempt(&mut peer, head, body).await;
+        let metadata = json!({
+            "provider":"openai","provider_account_id":"acct_x","transport":"http_sse","upstream_model":upstream
+        });
+        pass_through(&mut peer, next, metadata, 200).await;
+    }
+
+    // 采集到 top_p=0.98 但最终 RequestCompleted 失败，不入账
+    inspect_attempt(
+        &mut peer,
+        "req-fail",
+        1,
+        ASTRA,
+        vec![br#"{"type":"response.created","response":{"top_p":0.98}}"#.to_vec()],
+    )
+    .await;
+    completed(&mut peer, "req-fail", "openai", "failed", "sent", 50).await;
+    peer.save_to("last_used", Value::Null, 1).await;
+    peer.result().await;
+
     peer.api("GET", "api/health", None).await;
     assert_eq!(
         peer.api_result().await.1,
-        json!({"accounts":[],"lastUsedMs":{}})
+        json!({"accounts":[],"lastUsedMs":{"acct_x":50}})
     );
-
-    websocket(&mut peer, 1, json!({})).await;
-    peer.save_state(Value::Null, 1).await;
-    peer.result().await;
-    peer.api("GET", "api/health", None).await;
-    let row = &peer.api_result().await.1["accounts"][0];
-    assert_eq!(row["missStreak"], 1);
-    assert_eq!(row["lastModel"], SOL);
-    websocket(
-        &mut peer,
-        1,
-        json!({"X-CODEX-SAFETY-BUFFERING-ENABLED":false}),
-    )
-    .await;
-    peer.result().await;
-    peer.api("GET", "api/health", None).await;
-    let row = &peer.api_result().await.1["accounts"][0];
-    assert_eq!(row["missStreak"], 0);
-    assert_eq!(row["status"], "mixed");
 }
 
 #[tokio::test]
-async fn restart_restores_saved_accounts_and_preserves_earlier_in_memory_http_results() {
+async fn restart_restores_saved_accounts_and_handles_save_conflicts() {
     let mut peer = Peer::cold().await;
-    attempt(&mut peer, 1, ASTRA, "websocket").await;
-    websocket(&mut peer, 1, json!({})).await;
+    inspect_attempt(
+        &mut peer,
+        "req-r",
+        1,
+        ASTRA,
+        vec![br#"{"type":"response.created","response":{"top_p":0.98}}"#.to_vec()],
+    )
+    .await;
+    completed(&mut peer, "req-r", "openai", "succeeded", "sent", 80).await;
     peer.load_state(Value::Null).await;
-    let saved = peer.save_state(Value::Null, 1).await;
+    let saved_health = peer.save_state(Value::Null, 1).await;
+    let saved_used = peer.save_to("last_used", Value::Null, 1).await;
     peer.result().await;
 
     let mut restarted = Peer::cold().await;
     restarted.api("GET", "api/health", None).await;
-    restarted.load_state(saved.clone()).await;
-    assert_eq!(
-        restarted.api_result().await.1,
-        json!({"accounts":[{
-            "accountId":"acct_x","status":"mixed","missStreak":1,"lastPresentMs":null,
-            "lastMissingMs":1797343643287_u64,"missingSinceMs":1797343643287_u64,
-            "lastModel":ASTRA,"lastCheckedMs":1797343643287_u64
-        }],"lastUsedMs":{}})
-    );
+    restarted.load_from("marker_health", saved_health).await;
+    restarted.load_from("last_used", saved_used).await;
+    let body = restarted.api_result().await.1;
+    assert_eq!(body["accounts"][0]["status"], "suspect");
+    assert_eq!(body["accounts"][0]["lastTopP"], 0.98);
+    assert_eq!(body["lastUsedMs"], json!({"acct_x":80}));
 
-    let mut early = Peer::cold().await;
-    let next = begin_request(&mut early).await;
-    attempt(&mut early, 1, SOL, "http_sse").await;
-    pass_through(&mut early, next, Value::Null, 200, marked()).await;
-    early.api("GET", "api/health", None).await;
-    early.load_state(saved).await;
-    early.save_state(json!(1), 2).await;
-    assert_eq!(early.api_result().await.1["accounts"][0]["status"], "ok");
-}
-
-#[tokio::test]
-async fn same_status_saves_once_per_minute_but_the_third_miss_saves_immediately() {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static NOW: AtomicU64 = AtomicU64::new(100);
-    let mut peer = Peer::with_clock(|| NOW.load(Relaxed)).await;
-    attempt(&mut peer, 1, SOL, "websocket").await;
-    websocket(&mut peer, 1, json!({})).await;
-    peer.load_state(Value::Null).await;
-    peer.save_state(Value::Null, 1).await;
-    peer.result().await;
-    websocket(&mut peer, 1, json!({})).await;
-    peer.result().await;
-    websocket(&mut peer, 1, json!({})).await;
-    peer.save_state(json!(1), 2).await;
-    peer.result().await;
-    NOW.store(60_099, Relaxed);
-    websocket(&mut peer, 1, json!({})).await;
-    peer.result().await;
-    NOW.store(60_100, Relaxed);
-    websocket(&mut peer, 1, json!({})).await;
-    let saved = peer.save_state(json!(2), 3).await;
-    peer.result().await;
-    assert_eq!(saved["value"]["acct_x"]["missStreak"], 5);
-    assert!(saved["value"]["acct_x"].get("status").is_none());
-}
-
-#[tokio::test]
-async fn failed_saves_keep_dirty_accounts_and_refresh_a_conflicting_version_for_next_time() {
-    use gateway_plugin_sdk::{ErrorCode, Frame, PluginFault};
-    let mut peer = Peer::start().await;
-    attempt(&mut peer, 1, SOL, "websocket").await;
-    websocket(&mut peer, 1, json!({})).await;
-    let (id, _, _) = peer.callback("host.state.put").await;
-    peer.reject(id, "write failed").await;
-    peer.result().await;
-    websocket(&mut peer, 1, json!({})).await;
-    let (id, _, _) = peer.callback("host.state.put").await;
-    peer.send(Frame::control(Message::Error {
-        id,
-        error: PluginFault::new(ErrorCode::Conflict, "version"),
-    }))
+    // 冲突后重新加载版本号并成功落盘
+    inspect_attempt(
+        &mut restarted,
+        "req-c1",
+        1,
+        ASTRA,
+        vec![br#"{"type":"response.created","response":{"top_p":1.0}}"#.to_vec()],
+    )
     .await;
-    let record = json!({"version":7,"schema_version":1,"value":{}});
-    peer.load_from("marker_health", record).await;
-    peer.result().await;
-    websocket(&mut peer, 1, json!({})).await;
-    let saved = peer.save_state(json!(7), 8).await;
-    peer.result().await;
-    assert_eq!(saved["value"]["acct_x"]["missStreak"], 3);
+    completed(&mut restarted, "req-c1", "openai", "succeeded", "sent", 90).await;
+    let (id, _, _) = restarted.callback("host.state.put").await;
+    restarted
+        .send(Frame::control(Message::Error {
+            id,
+            error: PluginFault::new(ErrorCode::Conflict, "version"),
+        }))
+        .await;
+    restarted
+        .load_from("marker_health", json!({"version":7,"schema_version":2,"value":{}}))
+        .await;
+    restarted.save_to("last_used", json!(1), 2).await;
+    restarted.result().await;
 }
 
 #[tokio::test]
 async fn next_fault_is_returned_with_all_details() {
-    use gateway_plugin_sdk::{ErrorCode, Frame, PluginFault, SendState};
+    use gateway_plugin_sdk::SendState;
     let mut peer = Peer::cold().await;
-    let id = begin_attempt(&mut peer, 1, "openai", SOL).await;
+    let id = begin_attempt(&mut peer, json!({"model":SOL}), vec![]).await;
     let fault = PluginFault {
         code: ErrorCode::Upstream,
         message: "busy".into(),
@@ -330,61 +366,31 @@ async fn next_fault_is_returned_with_all_details() {
 }
 
 #[tokio::test]
-async fn only_the_oldest_attempt_is_evicted_when_the_table_fills() {
+async fn any_sent_openai_request_updates_last_used_and_ignores_websocket_events() {
     let mut peer = Peer::start().await;
-    for index in 1..=4097 {
-        attempt(&mut peer, index, SOL, "websocket").await;
-    }
-    websocket(&mut peer, 1, json!({})).await;
+    completed(&mut peer, "r1", "openai", "failed", "not_sent", 50).await;
     peer.result().await;
-    websocket(&mut peer, 2, json!({})).await;
-    peer.save_state(Value::Null, 1).await;
+    completed(&mut peer, "r2", "xai", "failed", "sent", 60).await;
     peer.result().await;
-    websocket(&mut peer, 4097, json!({})).await;
-    peer.result().await;
-    peer.api("GET", "api/health", None).await;
-    assert_eq!(peer.api_result().await.1["accounts"][0]["missStreak"], 2);
-}
-
-async fn completed(peer: &mut Peer, account: &str, provider: &str, send_state: &str, at: u64) {
-    let params = json!({
-        "event":"request_completed","data":{
-            "event_id":"e","request_id":"request","config_revision":1,"operation":"generate",
-            "account_id":account,"provider":provider,"upstream_model":"gpt-6.1-sol","completed_at_ms":at,
-            "terminal":{"outcome":"failed","send_state":send_state,"attempt_count":1},"usage":{}
-        }
-    });
-    peer.start_call("observer.observe", Stage::Observation, params, vec![])
-        .await;
-}
-
-#[tokio::test]
-async fn any_sent_openai_request_updates_last_used_and_survives_a_restart() {
-    let mut peer = Peer::start().await;
-    completed(&mut peer, "acct_x", "openai", "not_sent", 50).await;
-    peer.result().await;
-    completed(&mut peer, "acct_x", "xai", "sent", 60).await;
-    peer.result().await;
-    completed(&mut peer, "acct_x", "openai", "sent", 80).await;
+    completed(&mut peer, "r3", "openai", "failed", "sent", 80).await;
     let saved = peer.save_to("last_used", Value::Null, 1).await;
     peer.result().await;
     assert_eq!(saved["value"], json!({"acct_x":80}));
-    for (account, at) in [("acct_x", 70), ("acct_y", 90)] {
-        completed(&mut peer, account, "openai", "ambiguous", at).await;
-        peer.result().await;
-    }
-    peer.api("GET", "api/health", None).await;
-    assert_eq!(
-        peer.api_result().await.1,
-        json!({"accounts":[],"lastUsedMs":{"acct_x":80,"acct_y":90}})
-    );
 
-    let mut restarted = Peer::cold().await;
-    restarted.api("GET", "api/health", None).await;
-    restarted.load_from("marker_health", Value::Null).await;
-    restarted.load_from("last_used", saved).await;
-    assert_eq!(
-        restarted.api_result().await.1["lastUsedMs"],
-        json!({"acct_x":80})
-    );
+    // WebSocketResponse 观察事件保持幂等无副作用
+    peer.start_call(
+        "observer.observe",
+        Stage::Observation,
+        json!({
+            "event":"websocket_response","data":{
+                "event_id":"e","request_id":"r","config_revision":1,"operation":"generate",
+                "protocol":"openai","provider":"openai","attempt_index":1,"sequence":1,
+                "payload_included":true,"requested_model":ASTRA,"account_id":"acct_x",
+                "event_type":"codex.response.metadata"
+            }
+        }),
+        b"{}".to_vec(),
+    )
+    .await;
+    peer.result().await;
 }

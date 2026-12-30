@@ -2,7 +2,7 @@
 import type { AccountCard } from '@/composables/useAccounts'
 import { ZButton, ZCheckbox, ZTag } from '@codex-proxy/ui'
 import { computed, ref } from 'vue'
-import { isLow } from '@/composables/useAccounts'
+import { lowCacheHitRate } from '@/composables/useAccounts'
 
 const props = defineProps<{
   card: AccountCard
@@ -25,16 +25,22 @@ const shownModels = computed(() => showAll.value
 
 const status = computed<{ label: string, type: 'default' | 'success' | 'warning' | 'danger' }>(() => {
   switch (props.card.health?.status) {
+    case 'degraded':
+      return { label: '已降智', type: 'danger' }
+    case 'abnormal':
+      return { label: 'top_p 异常', type: 'danger' }
+    case 'suspect':
+      return { label: '疑似降智', type: 'warning' }
     case 'ok':
       return { label: '正常', type: 'success' }
-    case 'mixed':
-      return { label: '时有时无', type: 'warning' }
-    case 'missing':
-      return { label: '没了', type: 'danger' }
     default:
-      return { label: '还不知道', type: 'default' }
+      return { label: '待测', type: 'default' }
   }
 })
+
+const topPWarning = computed(() =>
+  props.card.health?.status === 'abnormal' || props.card.health?.status === 'suspect',
+)
 
 const cacheNote = computed(() => {
   const cache = props.card.cache
@@ -53,7 +59,7 @@ function percent(rate: number) {
 }
 
 function clock(ms: number | null | undefined) {
-  if (ms == null)
+  if (ms == null || ms === 0)
     return '—'
   const date = new Date(ms)
   const pad = (value: number) => String(value).padStart(2, '0')
@@ -86,7 +92,7 @@ function clock(ms: number | null | undefined) {
         <span class="truncate font-emphasis text-z-text-secondary">{{ card.name }}</span>
         <span v-if="card.email" class="truncate text-z-xs font-normal text-z-text-secondary">{{ card.email }}</span>
       </div>
-      <ZTag v-if="card.marked" :type="status.type" size="small" class="shrink-0">
+      <ZTag v-if="card.monitored" :type="status.type" size="small" class="shrink-0">
         {{ status.label }}
       </ZTag>
       <ZTag v-else size="small" class="shrink-0">
@@ -99,7 +105,7 @@ function clock(ms: number | null | undefined) {
         <div class="flex items-center gap-2.5">
           <span
             class="text-3xl font-emphasis tabular-nums"
-            :class="isLow(card) ? 'text-z-error-text' : 'text-z-text'"
+            :class="lowCacheHitRate(card) ? 'text-z-error-text' : 'text-z-text'"
           >
             {{ percent(card.cache.hitRate) }}
           </span>
@@ -137,18 +143,29 @@ function clock(ms: number | null | undefined) {
       </p>
     </div>
 
-    <dl class="m-0 grid gap-1 border-t border-z-border-secondary pt-2.5 text-z-xs [&_dd]:m-0 [&_dd]:text-z-text [&_dd]:tabular-nums [&_div]:flex [&_div]:justify-between [&_div]:gap-2 [&_dt]:text-z-text-secondary">
+    <dl class="m-0 grid gap-1 border-t border-z-border-secondary pt-2.5 text-z-xs [&_dd]:m-0 [&_dd]:text-z-text [&_dd]:tabular-nums [&_div]:flex [&_div]:justify-between [&_div]:gap-2 [&_dt]:shrink-0 [&_dt]:text-z-text-secondary">
       <div>
         <dt>最后使用</dt>
         <dd>{{ clock(card.lastUsedMs) }}</dd>
       </div>
-      <div v-if="card.marked">
-        <dt>最后看到标记</dt>
-        <dd>{{ clock(card.health?.lastPresentMs) }}</dd>
+      <div v-if="card.health?.fingerprintModel">
+        <dt>指纹识别</dt>
+        <dd
+          class="truncate"
+          :class="{ 'font-emphasis text-z-error-text!': card.health.fingerprintDegraded }"
+        >
+          {{ card.health.fingerprintModel }} · {{ clock(card.health.fingerprintAtMs) }}
+        </dd>
       </div>
-      <div v-if="card.health && card.health.status !== 'ok'">
-        <dt>第一次没看到</dt>
-        <dd>{{ clock(card.health.missingSinceMs) }}</dd>
+      <div v-if="card.health?.lastTopP != null">
+        <dt>最近 top_p</dt>
+        <dd :class="{ 'font-emphasis text-z-error-text!': topPWarning }">
+          {{ card.health.lastTopP }} · {{ clock(card.health.lastCheckedMs) }}
+        </dd>
+      </div>
+      <div v-if="topPWarning && card.health?.abnormalSinceMs != null">
+        <dt>首次异常</dt>
+        <dd>{{ clock(card.health.abnormalSinceMs) }}</dd>
       </div>
     </dl>
   </article>
